@@ -1,0 +1,206 @@
+import Foundation
+
+actor AtlasCloudClient {
+    private let session: URLSession
+
+    init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    func submit(
+        _ generation: GenerationRequest,
+        configuration: AtlasConfiguration,
+        apiKey: String
+    ) async throws -> String {
+        let url = try endpoint(baseURL: configuration.baseURL, path: configuration.generationPath)
+        var payload: [String: Any] = [
+            "model": generation.model,
+            "prompt": generation.prompt
+        ]
+        for (key, value) in generation.parameters {
+            payload[key] = value.foundationValue
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
+
+        let data = try await perform(request)
+        return try Self.decodeSubmission(data: data)
+    }
+
+    func prediction(
+        id: String,
+        configuration: AtlasConfiguration,
+        apiKey: String
+    ) async throws -> PredictionPhase {
+        let predictionIDCharacters = CharacterSet.urlPathAllowed
+            .subtracting(CharacterSet(charactersIn: "/"))
+        let encodedID = id.addingPercentEncoding(withAllowedCharacters: predictionIDCharacters) ?? id
+        let path = configuration.predictionPath.replacingOccurrences(of: "{id}", with: encodedID)
+        let url = try endpoint(baseURL: configuration.baseURL, path: path)
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let data = try await perform(request)
+        return try Self.decodePrediction(data: data)
+    }
+
+    func download(
+        output: String,
+        apiKey: String,
+        configuration: AtlasConfiguration
+    ) async throws -> DownloadedOutput {
+        if output.lowercased().hasPrefix("data:image/") {
+            return try Self.decodeDataURL(output)
+        }
+        guard let url = URL(string: output), let scheme = url.scheme, ["http", "https"].contains(scheme) else {
+            throw ForgeError.invalidOutputURL
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        if let providerURL = URL(string: configuration.baseURL),
+           providerURL.scheme?.lowercased() == url.scheme?.lowercased(),
+           providerURL.host?.lowercased() == url.host?.lowercased() {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw ForgeError.invalidResponse }
+        guard (200...299).contains(http.statusCode) else {
+            throw ForgeError.requestFailed(status: http.statusCode, message: "Image download failed")
+        }
+        let contentType = http.value(forHTTPHeaderField: "Content-Type")?.lowercased()
+        let fileExtension = Self.fileExtension(contentType: contentType, url: url)
+        return DownloadedOutput(data: data, fileExtension: fileExtension)
+    }
+
+    private func perform(_ request: URLRequest) async throws -> Data {
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw ForgeError.invalidResponse }
+        guard (200...299).contains(http.statusCode) else {
+            throw ForgeError.requestFailed(
+                status: http.statusCode,
+                message: Self.errorMessage(from: data)
+            )
+        }
+        return data
+    }
+
+    private func endpoint(baseURL: String, path: String) throws -> URL {
+        let cleanBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let cleanPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard
+            let url = URL(string: cleanBase + "/" + cleanPath),
+            let scheme = url.scheme,
+            ["http", "https"].contains(scheme),
+            url.host != nil
+        else {
+            throw ForgeError.invalidBaseURL
+        }
+        return url
+    }
+
+    static func decodeSubmission(data: Data) throws -> String {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw ForgeError.invalidResponse
+        }
+        let payload = (root["data"] as? [String: Any]) ?? root
+        for key in ["id", "prediction_id", "task_id"] {
+            if let value = payload[key] as? String, !value.isEmpty { return value }
+            if let value = payload[key] as? NSNumber { return value.stringValue }
+        }
+        throw ForgeError.missingPredictionID
+    }
+
+    static func decodePrediction(data: Data) throws -> PredictionPhase {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw ForgeError.invalidResponse
+        }
+        let payload = (root["data"] as? [String: Any]) ?? root
+        let rawStatus = (payload["status"] as? String ?? "processing").lowercased()
+
+        if ["completed", "complete", "succeeded", "success"].contains(rawStatus) {
+            let outputs = outputStrings(from: payload["outputs"] ?? payload["output"])
+            guard !outputs.isEmpty else { throw ForgeError.missingOutputs }
+            return .completed(outputs)
+        }
+        if ["failed", "error", "cancelled", "canceled"].contains(rawStatus) {
+            let message = readableError(payload["error"])
+                ?? payload["message"] as? String
+                ?? root["message"] as? String
+                ?? "Unknown provider error"
+            return .failed(message)
+        }
+        return .processing(rawStatus)
+    }
+
+    private static func outputStrings(from value: Any?) -> [String] {
+        if let string = value as? String { return [string] }
+        if let strings = value as? [String] { return strings }
+        if let dictionary = value as? [String: Any] {
+            for key in ["url", "image_url", "image", "output"] {
+                if let nested = dictionary[key] {
+                    let values = outputStrings(from: nested)
+                    if !values.isEmpty { return values }
+                }
+            }
+        }
+        if let array = value as? [Any] {
+            return array.flatMap { outputStrings(from: $0) }
+        }
+        return []
+    }
+
+    private static func errorMessage(from data: Data) -> String {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return String(data: data.prefix(500), encoding: .utf8) ?? "Unknown error"
+        }
+        return readableError(root["error"])
+            ?? root["message"] as? String
+            ?? ((root["data"] as? [String: Any])?["message"] as? String)
+            ?? "Unknown error"
+    }
+
+    private static func readableError(_ value: Any?) -> String? {
+        if let value = value as? String { return value }
+        if let value = value as? [String: Any] {
+            return value["message"] as? String ?? value["detail"] as? String
+        }
+        return nil
+    }
+
+    private static func decodeDataURL(_ value: String) throws -> DownloadedOutput {
+        guard let comma = value.firstIndex(of: ",") else { throw ForgeError.invalidOutputURL }
+        let header = String(value[..<comma]).lowercased()
+        let encoded = String(value[value.index(after: comma)...])
+        guard header.contains(";base64"), let data = Data(base64Encoded: encoded) else {
+            throw ForgeError.invalidOutputURL
+        }
+        let contentType = header
+            .replacingOccurrences(of: "data:", with: "")
+            .replacingOccurrences(of: ";base64", with: "")
+        return DownloadedOutput(data: data, fileExtension: fileExtension(contentType: contentType, url: nil))
+    }
+
+    private static func fileExtension(contentType: String?, url: URL?) -> String {
+        switch contentType?.split(separator: ";").first.map(String.init) {
+        case "image/jpeg": return "jpg"
+        case "image/webp": return "webp"
+        case "image/heic", "image/heif": return "heic"
+        case "image/gif": return "gif"
+        case "image/tiff": return "tiff"
+        default:
+            let candidate = url?.pathExtension.lowercased() ?? ""
+            let safeExtensions: Set<String> = ["png", "jpg", "jpeg", "webp", "heic", "gif", "tiff"]
+            return safeExtensions.contains(candidate) ? candidate : "png"
+        }
+    }
+}
