@@ -307,6 +307,7 @@ enum ForgeError: LocalizedError, Equatable {
     case missingAPIKey
     case invalidSeed
     case invalidReferenceImageURL
+    case referenceImageUnavailable
     case unsupportedReferenceImage(String)
     case unreadableReferenceImage(String)
     case tooManyReferenceImages(maximum: Int)
@@ -323,6 +324,7 @@ enum ForgeError: LocalizedError, Equatable {
     case predictionFailed(String)
     case timedOut
     case invalidOutputURL
+    case markupRenderingFailed
     case keychain(OSStatus)
 
     var errorDescription: String? {
@@ -332,6 +334,7 @@ enum ForgeError: LocalizedError, Equatable {
         case .missingAPIKey: "Add your Atlas Cloud API key in Connections."
         case .invalidSeed: "The seed must be a whole number."
         case .invalidReferenceImageURL: "Enter a valid HTTP or HTTPS image URL."
+        case .referenceImageUnavailable: "This reference image is no longer in the current draft."
         case .unsupportedReferenceImage(let name): "\(name) is not a supported reference-image format."
         case .unreadableReferenceImage(let name): "Visual Forge could not read the reference image \(name)."
         case .tooManyReferenceImages(let maximum): "This model accepts at most \(maximum) reference images."
@@ -348,6 +351,7 @@ enum ForgeError: LocalizedError, Equatable {
         case .predictionFailed(let message): "Generation failed: \(message)"
         case .timedOut: "The generation timed out after ten minutes."
         case .invalidOutputURL: "The provider returned an invalid image URL."
+        case .markupRenderingFailed: "Visual Forge could not render the marked reference image."
         case .keychain(let status): "Keychain error (\(status))."
         }
     }

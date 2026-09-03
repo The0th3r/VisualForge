@@ -113,6 +113,27 @@ final class VisualForgeModel: ObservableObject {
         normalizeTransparentBackground()
     }
 
+    func replaceReferenceImageWithMarkedCopy(
+        _ id: UUID,
+        pngData: Data,
+        sourceName: String
+    ) async throws {
+        guard draft.referenceImages.contains(where: { $0.id == id }) else {
+            throw ForgeError.referenceImageUnavailable
+        }
+        let fileURL = try await library.saveMarkedReference(
+            pngData: pngData,
+            sourceName: sourceName,
+            outputFolderPath: settings.outputFolder
+        )
+        guard let index = draft.referenceImages.firstIndex(where: { $0.id == id }) else {
+            throw ForgeError.referenceImageUnavailable
+        }
+        draft.referenceImages[index] = ReferenceImage(localURL: fileURL)
+        normalizeTransparentBackground()
+        showNotice(.init(kind: .success, message: "Marked reference added to the edit stack."))
+    }
+
     func setOutputFormat(_ value: String) {
         draft.outputFormat = value
         if value != "png", draft.background == "transparent" {
@@ -261,6 +282,35 @@ final class VisualForgeModel: ObservableObject {
         }
         draft = restored
         selection = .create
+    }
+
+    func deleteGeneration(_ record: GenerationRecord) {
+        guard generations.contains(where: { $0.id == record.id }) else { return }
+        guard !record.status.isActive else {
+            showNotice(.init(kind: .info, message: "Cancel the active generation before deleting it."))
+            return
+        }
+
+        Task { [weak self, library] in
+            do {
+                let movedFileCount = try await library.moveFilesToTrash(for: record)
+                guard let self,
+                      self.generations.contains(where: { $0.id == record.id }) else { return }
+
+                self.generations.removeAll { $0.id == record.id }
+                self.persistLibrary()
+
+                let message = movedFileCount == 0
+                    ? "Removed the recipe from your library."
+                    : "Removed the generation and moved \(movedFileCount) associated file\(movedFileCount == 1 ? "" : "s") to Trash."
+                self.showNotice(.init(kind: .success, message: message))
+            } catch {
+                self?.showNotice(.init(
+                    kind: .error,
+                    message: "Could not move this generation to Trash: \(error.localizedDescription)"
+                ))
+            }
+        }
     }
 
     func reveal(_ record: GenerationRecord) {

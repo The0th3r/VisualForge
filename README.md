@@ -12,6 +12,7 @@ The visual system comes directly from the supplied logo: near-black forged metal
 - Capability-aware model presets plus a Custom model mode
 - Unified Seedream v5.0 Pro preset that automatically routes to text-to-image without references or `bytedance/seedream-v5.0-pro/edit` when references are attached
 - Local-file and URL reference stacks with 1–10 JPEG, PNG, WEBP, BMP, TIFF, GIF, HEIC, or HEIF images
+- Non-destructive reference markup with rectangles, circles, freehand strokes, color choices, optional automatic numbering, and select-to-move/resize controls
 - Seedream controls for all documented inputs: 13 sizes, JPEG/PNG, opaque/transparent edit backgrounds, deep thinking, prompt optimization, and URL/Base64 output
 - Generic model ID, optional canvas, negative prompt, seed, and additional JSON for custom endpoints
 - Automatic polling, cancellation, timeout, and clear provider errors
@@ -58,6 +59,7 @@ chmod +x scripts/check-core.sh
 
 - Images: `~/Pictures/Visual Forge` by default, or the folder chosen in Connections
 - Recipe metadata: a `.json` file beside each generated image
+- Marked reference copies: a `Marked References` folder inside the configured image output folder
 - Library index: `~/Library/Application Support/Visual Forge/library.json`
 - API key: macOS Keychain item `com.visualforge.macos`
 

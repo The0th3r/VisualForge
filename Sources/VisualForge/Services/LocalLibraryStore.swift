@@ -70,6 +70,51 @@ actor LocalLibraryStore {
         try encoder.encode(record).write(to: metadataURL, options: .atomic)
     }
 
+    func saveMarkedReference(
+        pngData: Data,
+        sourceName: String,
+        outputFolderPath: String
+    ) throws -> URL {
+        let folder = URL(fileURLWithPath: outputFolderPath, isDirectory: true)
+            .appendingPathComponent("Marked References", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        let sourceStem = URL(fileURLWithPath: sourceName).deletingPathExtension().lastPathComponent
+        let slug = Self.filenameSlug(sourceStem)
+        let identifier = UUID().uuidString.lowercased().prefix(8)
+        let fileURL = folder.appendingPathComponent("\(slug)-marked-\(identifier).png")
+        try pngData.write(to: fileURL, options: .atomic)
+        return fileURL
+    }
+
+    func moveFilesToTrash(for record: GenerationRecord) throws -> Int {
+        let fileManager = FileManager.default
+        var movedFileCount = 0
+
+        for url in Self.deletionCandidateURLs(for: record) where fileManager.fileExists(atPath: url.path) {
+            try fileManager.trashItem(at: url, resultingItemURL: nil)
+            movedFileCount += 1
+        }
+
+        return movedFileCount
+    }
+
+    static func deletionCandidateURLs(for record: GenerationRecord) -> [URL] {
+        var seenPaths = Set<String>()
+        var candidates: [URL] = []
+
+        for path in record.localPaths {
+            let imageURL = URL(fileURLWithPath: path).standardizedFileURL
+            let metadataURL = imageURL.deletingPathExtension().appendingPathExtension("json")
+
+            for url in [metadataURL, imageURL] where seenPaths.insert(url.path).inserted {
+                candidates.append(url)
+            }
+        }
+
+        return candidates
+    }
+
     static func filenameSlug(_ prompt: String) -> String {
         let lowercased = prompt.lowercased()
         let allowed = CharacterSet.alphanumerics

@@ -7,6 +7,7 @@ struct CreateView: View {
     @State private var showsAdvanced = false
     @State private var showsReferenceURLField = false
     @State private var referenceURL = ""
+    @State private var referenceForMarkup: ReferenceImage?
     @FocusState private var promptFocused: Bool
 
     var body: some View {
@@ -23,6 +24,10 @@ struct CreateView: View {
                 .padding(.bottom, 26)
             }
             .scrollIndicators(.hidden)
+        }
+        .sheet(item: $referenceForMarkup) { reference in
+            ReferenceMarkupEditorView(reference: reference)
+                .environmentObject(model)
         }
     }
 
@@ -428,6 +433,10 @@ struct CreateView: View {
                         .foregroundStyle(ForgePalette.electricBlue)
                         .disabled(model.draft.referenceImages.count >= capability.maximumCount)
                 }
+
+                Label("Use the pencil on a reference to mark exact edit regions.", systemImage: "pencil.tip.crop.circle")
+                    .font(.system(size: 9, weight: .medium, design: .rounded))
+                    .foregroundStyle(ForgePalette.muted)
             }
 
             if showsReferenceURLField {
@@ -516,6 +525,21 @@ struct CreateView: View {
             .buttonStyle(.plain)
             .padding(4)
             .help("Remove \(reference.displayName)")
+        }
+        .overlay(alignment: .bottomTrailing) {
+            Button {
+                referenceForMarkup = reference
+            } label: {
+                Image(systemName: "pencil.tip.crop.circle.fill")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 22, height: 22)
+                    .background(ForgePalette.violet.opacity(0.92), in: Circle())
+                    .overlay(Circle().stroke(Color.white.opacity(0.24), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .padding(4)
+            .help("Mark up \(reference.displayName)")
         }
         .help(reference.displayName)
     }

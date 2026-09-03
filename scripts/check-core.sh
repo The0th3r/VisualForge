@@ -16,11 +16,13 @@ CLANG_MODULE_CACHE_PATH="$BUILD_ROOT/ModuleCache" swiftc \
     -target "$ARCH-apple-macosx14.0" \
     "$PROJECT_DIR/Sources/VisualForge/Models/JSONValue.swift" \
     "$PROJECT_DIR/Sources/VisualForge/Models/ReferenceImage.swift" \
+    "$PROJECT_DIR/Sources/VisualForge/Models/ImageMarkup.swift" \
     "$PROJECT_DIR/Sources/VisualForge/Models/ImageModelPreset.swift" \
     "$PROJECT_DIR/Sources/VisualForge/Models/Generation.swift" \
     "$PROJECT_DIR/Sources/VisualForge/Models/ProviderConfiguration.swift" \
     "$PROJECT_DIR/Sources/VisualForge/Services/AtlasCloudClient.swift" \
     "$PROJECT_DIR/Sources/VisualForge/Services/LocalLibraryStore.swift" \
+    "$PROJECT_DIR/Sources/VisualForge/Services/ImageMarkupRenderer.swift" \
     "$PROJECT_DIR/Tests/VisualForgeCoreChecks/main.swift" \
     -o "$BUILD_ROOT/VisualForgeCoreChecks"
 

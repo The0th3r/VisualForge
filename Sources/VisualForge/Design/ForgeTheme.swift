@@ -252,6 +252,25 @@ struct SecondaryForgeButtonStyle: ButtonStyle {
     }
 }
 
+struct DestructiveForgeButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold, design: .rounded))
+            .foregroundStyle(ForgePalette.danger)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 38)
+            .background(
+                ForgePalette.danger.opacity(configuration.isPressed ? 0.18 : 0.10),
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(ForgePalette.danger.opacity(0.28), lineWidth: 1)
+            )
+            .opacity(configuration.isPressed ? 0.82 : 1)
+    }
+}
+
 struct SectionHeading: View {
     let eyebrow: String
     let title: String

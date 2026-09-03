@@ -5,6 +5,7 @@ struct LibraryView: View {
     @EnvironmentObject private var model: VisualForgeModel
     @State private var search = ""
     @State private var selectedRecord: GenerationRecord?
+    @State private var recordPendingDeletion: GenerationRecord?
 
     private var filteredRecords: [GenerationRecord] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -70,14 +71,43 @@ struct LibraryView: View {
                         spacing: 16
                     ) {
                         ForEach(filteredRecords) { record in
-                            GenerationCard(record: record)
-                                .onTapGesture { selectedRecord = record }
-                                .contextMenu {
-                                    Button("Reuse recipe") { model.reforge(record) }
-                                    if !record.localPaths.isEmpty {
-                                        Button("Show in Finder") { model.reveal(record) }
-                                    }
+                            ZStack(alignment: .bottomTrailing) {
+                                GenerationCard(record: record)
+                                    .onTapGesture { selectedRecord = record }
+
+                                Button {
+                                    recordPendingDeletion = record
+                                } label: {
+                                    Image(systemName: "trash.fill")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .frame(width: 28, height: 28)
+                                        .background(
+                                            ForgePalette.danger.opacity(0.12),
+                                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .stroke(ForgePalette.danger.opacity(0.28), lineWidth: 1)
+                                        )
                                 }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(ForgePalette.danger)
+                                .disabled(record.status.isActive)
+                                .opacity(record.status.isActive ? 0.35 : 1)
+                                .padding(10)
+                                .help(record.status.isActive ? "Cancel this generation before deleting it" : "Delete from Library")
+                            }
+                            .contextMenu {
+                                Button("Reuse recipe") { model.reforge(record) }
+                                if !record.localPaths.isEmpty {
+                                    Button("Show in Finder") { model.reveal(record) }
+                                }
+                                Divider()
+                                Button("Delete from Library…", role: .destructive) {
+                                    recordPendingDeletion = record
+                                }
+                                .disabled(record.status.isActive)
+                            }
                         }
                     }
                     .padding(.horizontal, 28)
@@ -89,6 +119,28 @@ struct LibraryView: View {
         .sheet(item: $selectedRecord) { record in
             GenerationDetailView(record: record)
                 .environmentObject(model)
+        }
+        .alert(
+            "Delete from Library?",
+            isPresented: Binding(
+                get: { recordPendingDeletion != nil },
+                set: { if !$0 { recordPendingDeletion = nil } }
+            ),
+            presenting: recordPendingDeletion
+        ) { record in
+            Button("Move to Trash", role: .destructive) {
+                model.deleteGeneration(record)
+                recordPendingDeletion = nil
+            }
+            Button("Cancel", role: .cancel) {
+                recordPendingDeletion = nil
+            }
+        } message: { record in
+            if record.localPaths.isEmpty {
+                Text("This removes the saved recipe from the Visual Forge library.")
+            } else {
+                Text("The generated image files and saved recipe metadata will be moved to the macOS Trash, and the entry will be removed from the Visual Forge library.")
+            }
         }
     }
 
@@ -185,6 +237,7 @@ private struct GenerationCard: View {
                     Text(record.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute())
                         .font(.system(size: 9, weight: .medium, design: .rounded))
                         .foregroundStyle(ForgePalette.muted)
+                        .padding(.trailing, 30)
                 }
             }
             .padding(13)
@@ -212,6 +265,7 @@ private struct GenerationCard: View {
 private struct GenerationDetailView: View {
     @EnvironmentObject private var model: VisualForgeModel
     @Environment(\.dismiss) private var dismiss
+    @State private var showsDeleteConfirmation = false
     let record: GenerationRecord
 
     var body: some View {
@@ -305,6 +359,15 @@ private struct GenerationDetailView: View {
                                 .buttonStyle(SecondaryForgeButtonStyle())
                                 .help("Show in Finder")
                             }
+
+                            Button {
+                                showsDeleteConfirmation = true
+                            } label: {
+                                Label("Delete", systemImage: "trash.fill")
+                            }
+                            .buttonStyle(DestructiveForgeButtonStyle())
+                            .disabled(record.status.isActive)
+                            .help(record.status.isActive ? "Cancel this generation before deleting it" : "Delete from Library")
                         }
                     }
                     .padding(24)
@@ -315,6 +378,19 @@ private struct GenerationDetailView: View {
         }
         .frame(minWidth: 880, minHeight: 620)
         .preferredColorScheme(.dark)
+        .alert("Delete from Library?", isPresented: $showsDeleteConfirmation) {
+            Button("Move to Trash", role: .destructive) {
+                model.deleteGeneration(record)
+                dismiss()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if record.localPaths.isEmpty {
+                Text("This removes the saved recipe from the Visual Forge library.")
+            } else {
+                Text("The generated image files and saved recipe metadata will be moved to the macOS Trash, and the entry will be removed from the Visual Forge library.")
+            }
+        }
     }
 
     private func recipeSection(_ title: String, text: String) -> some View {

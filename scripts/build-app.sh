@@ -56,6 +56,9 @@ codesign --verify --deep --strict "$APP_PATH"
 ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$STAGE_ROOT/Visual Forge-macOS.zip"
 
 ditto "$APP_PATH" "$FINAL_APP"
+xattr -cr "$FINAL_APP"
+codesign --force --sign - "$FINAL_APP" >/dev/null
+codesign --verify --deep --strict "$FINAL_APP"
 cp "$STAGE_ROOT/Visual Forge-macOS.zip" "$FINAL_ZIP"
 
 echo "$FINAL_APP"
