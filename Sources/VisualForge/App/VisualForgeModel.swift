@@ -17,6 +17,8 @@ final class VisualForgeModel: ObservableObject {
     @Published var notice: ForgeNotice?
     @Published private(set) var settings: ProviderConfiguration
 
+    let promptInput: PromptInputModel
+
     private let client: AtlasCloudClient
     private let library: LocalLibraryStore
     private var activeTasks: [UUID: Task<Void, Never>] = [:]
@@ -37,6 +39,7 @@ final class VisualForgeModel: ObservableObject {
             startingDraft.model = configuration.defaultModel
         }
         draft = startingDraft
+        promptInput = PromptInputModel(text: startingDraft.prompt)
         self.client = client
         self.library = library
         hasAPIKey = ((try? KeychainStore.readAPIKey()) ?? nil)?.isEmpty == false
@@ -156,7 +159,9 @@ final class VisualForgeModel: ObservableObject {
             guard let apiKey = try KeychainStore.readAPIKey(), !apiKey.isEmpty else {
                 throw ForgeError.missingAPIKey
             }
-            let request = try draft.request()
+            var submittedDraft = draft
+            submittedDraft.prompt = promptInput.text
+            let request = try submittedDraft.request()
             var record = GenerationRecord(request: request, provider: settings.providerName)
             record.status = .submitting
             generations.insert(record, at: 0)
@@ -281,6 +286,7 @@ final class VisualForgeModel: ObservableObject {
             restored.advancedJSON = json
         }
         draft = restored
+        promptInput.text = restored.prompt
         selection = .create
     }
 

@@ -8,7 +8,6 @@ struct CreateView: View {
     @State private var showsReferenceURLField = false
     @State private var referenceURL = ""
     @State private var referenceForMarkup: ReferenceImage?
-    @FocusState private var promptFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -49,7 +48,10 @@ struct CreateView: View {
     private var configurationPanel: some View {
         VStack(alignment: .leading, spacing: 19) {
             blueprintHeader
-            promptEditor
+            PromptEditorView(
+                input: model.promptInput,
+                recommendedWordLimit: model.draft.selectedPreset?.capabilities.promptRecommendedWordLimit
+            )
             modelSelector
             if let preset = model.draft.selectedPreset {
                 presetOverview(preset)
@@ -58,7 +60,7 @@ struct CreateView: View {
                 customModelControls
             }
             advancedControls
-            generationActions
+            GenerationActionsView(promptInput: model.promptInput)
         }
         .forgePanel(padding: 20)
     }
@@ -76,41 +78,6 @@ struct CreateView: View {
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
                 .background(ForgePalette.violet.opacity(0.12), in: Capsule())
-        }
-    }
-
-    private var promptEditor: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForgeFieldLabel(title: "Prompt", detail: promptDetail)
-            TextEditor(text: $model.draft.prompt)
-                .font(.system(size: 14, weight: .regular, design: .rounded))
-                .foregroundStyle(ForgePalette.text)
-                .scrollContentBackground(.hidden)
-                .padding(10)
-                .frame(minHeight: 126)
-                .background(Color.black.opacity(0.22))
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(promptFocused ? ForgePalette.ember.opacity(0.65) : ForgePalette.line, lineWidth: 1)
-                )
-                .focused($promptFocused)
-                .overlay(alignment: .topLeading) {
-                    if model.draft.prompt.isEmpty {
-                        Text("Describe the scene, composition, light, texture, and mood…")
-                            .font(.system(size: 14, design: .rounded))
-                            .foregroundStyle(ForgePalette.muted.opacity(0.62))
-                            .padding(.horizontal, 15)
-                            .padding(.vertical, 18)
-                            .allowsHitTesting(false)
-                    }
-                }
-            if let limit = model.draft.selectedPreset?.capabilities.promptRecommendedWordLimit,
-               promptWordCount >= limit {
-                Label("The provider recommends fewer than \(limit) English words.", systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .foregroundStyle(ForgePalette.gold)
-            }
         }
     }
 
@@ -482,11 +449,8 @@ struct CreateView: View {
         ZStack {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(Color.black.opacity(0.25))
-            if reference.source == .localFile,
-               let image = NSImage(contentsOfFile: reference.value) {
-                Image(nsImage: image)
-                    .resizable()
-                    .interpolation(.high)
+            if reference.source == .localFile {
+                CachedLocalImage(path: reference.value, maximumPixelSize: 160)
                     .scaledToFill()
             } else {
                 VStack(spacing: 4) {
@@ -686,44 +650,6 @@ struct CreateView: View {
         }
     }
 
-    @ViewBuilder
-    private var generationActions: some View {
-        if !model.hasAPIKey {
-            Button {
-                model.selection = .settings
-            } label: {
-                Label("Add an Atlas Cloud key to generate", systemImage: "key.fill")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(SecondaryForgeButtonStyle())
-        }
-
-        HStack(spacing: 10) {
-            if model.isGenerating {
-                Button {
-                    model.cancelCurrentGeneration()
-                } label: {
-                    Label("Cancel", systemImage: "xmark")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(SecondaryForgeButtonStyle())
-            }
-            Button {
-                model.generate()
-            } label: {
-                HStack(spacing: 9) {
-                    Image(systemName: model.isGenerating ? "flame.fill" : "sparkles")
-                    Text(model.isGenerating ? "Forging…" : (model.draft.isEditing ? "Forge edit" : "Forge image"))
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(PrimaryForgeButtonStyle())
-            .keyboardShortcut(.return, modifiers: [.command])
-            .disabled(model.isGenerating || model.draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .opacity(model.isGenerating || model.draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.55 : 1)
-        }
-    }
-
     private var previewPanel: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack {
@@ -750,11 +676,8 @@ struct CreateView: View {
                 if let current = model.currentGeneration {
                     ForgeProgressStage(record: current)
                 } else if let record = model.latestCompletedGeneration,
-                          let path = record.primaryPath,
-                          let image = NSImage(contentsOfFile: path) {
-                    Image(nsImage: image)
-                        .resizable()
-                        .interpolation(.high)
+                          let path = record.primaryPath {
+                    CachedLocalImage(path: path, maximumPixelSize: 2_048)
                         .scaledToFit()
                         .padding(18)
                         .overlay(alignment: .bottomLeading) {
@@ -800,12 +723,11 @@ struct CreateView: View {
                     .tracking(1.1)
                     .foregroundStyle(ForgePalette.muted)
                 ForEach(recent) { record in
-                    if let path = record.primaryPath, let image = NSImage(contentsOfFile: path) {
+                    if let path = record.primaryPath {
                         Button {
                             model.reforge(record)
                         } label: {
-                            Image(nsImage: image)
-                                .resizable()
+                            CachedLocalImage(path: path, maximumPixelSize: 128)
                                 .scaledToFill()
                                 .frame(width: 46, height: 38)
                                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -843,10 +765,6 @@ struct CreateView: View {
         .frame(maxWidth: 310, alignment: .leading)
     }
 
-    private var promptWordCount: Int {
-        model.draft.prompt.split(whereSeparator: { $0.isWhitespace }).count
-    }
-
     private var outputFormatBinding: Binding<String> {
         Binding(
             get: { model.draft.outputFormat },
@@ -857,13 +775,6 @@ struct CreateView: View {
     private var canUseTransparentBackground: Bool {
         model.draft.referenceImages.count == 1
             && model.draft.referenceImages[0].canBeTransparentPNGReference
-    }
-
-    private var promptDetail: String {
-        if let limit = model.draft.selectedPreset?.capabilities.promptRecommendedWordLimit {
-            return "\(promptWordCount) / \(limit) words"
-        }
-        return "⌘ ↩ to generate"
     }
 
     private func outputFormatDetail(_ preset: ImageModelPreset) -> String {
@@ -968,6 +879,100 @@ struct CreateView: View {
                 .stroke(lineWidth: 1.5)
                 .frame(width: size.width, height: size.height)
                 .frame(height: 23)
+        }
+    }
+}
+
+private struct PromptEditorView: View {
+    @ObservedObject var input: PromptInputModel
+    let recommendedWordLimit: Int?
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        let wordCount = input.text.split(whereSeparator: { $0.isWhitespace }).count
+        let detail = recommendedWordLimit.map { "\(wordCount) / \($0) words" } ?? "⌘ ↩ to generate"
+
+        VStack(alignment: .leading, spacing: 8) {
+            ForgeFieldLabel(title: "Prompt", detail: detail)
+            TextEditor(text: $input.text)
+                .font(.system(size: 14, weight: .regular, design: .rounded))
+                .foregroundStyle(ForgePalette.text)
+                .scrollContentBackground(.hidden)
+                .padding(10)
+                .frame(minHeight: 126)
+                .background(Color.black.opacity(0.22))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(isFocused ? ForgePalette.ember.opacity(0.65) : ForgePalette.line, lineWidth: 1)
+                )
+                .focused($isFocused)
+                .overlay(alignment: .topLeading) {
+                    if input.text.isEmpty {
+                        Text("Describe the scene, composition, light, texture, and mood…")
+                            .font(.system(size: 14, design: .rounded))
+                            .foregroundStyle(ForgePalette.muted.opacity(0.62))
+                            .padding(.horizontal, 15)
+                            .padding(.vertical, 18)
+                            .allowsHitTesting(false)
+                    }
+                }
+            if let recommendedWordLimit, wordCount >= recommendedWordLimit {
+                Label(
+                    "The provider recommends fewer than \(recommendedWordLimit) English words.",
+                    systemImage: "exclamationmark.triangle.fill"
+                )
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .foregroundStyle(ForgePalette.gold)
+            }
+        }
+    }
+}
+
+private struct GenerationActionsView: View {
+    @EnvironmentObject private var model: VisualForgeModel
+    @ObservedObject var promptInput: PromptInputModel
+
+    private var promptIsEmpty: Bool {
+        promptInput.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    @ViewBuilder
+    var body: some View {
+        if !model.hasAPIKey {
+            Button {
+                model.selection = .settings
+            } label: {
+                Label("Add an Atlas Cloud key to generate", systemImage: "key.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(SecondaryForgeButtonStyle())
+        }
+
+        HStack(spacing: 10) {
+            if model.isGenerating {
+                Button {
+                    model.cancelCurrentGeneration()
+                } label: {
+                    Label("Cancel", systemImage: "xmark")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SecondaryForgeButtonStyle())
+            }
+            Button {
+                model.generate()
+            } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: model.isGenerating ? "flame.fill" : "sparkles")
+                    Text(model.isGenerating ? "Forging…" : (model.draft.isEditing ? "Forge edit" : "Forge image"))
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(PrimaryForgeButtonStyle())
+            .keyboardShortcut(.return, modifiers: [.command])
+            .disabled(model.isGenerating || promptIsEmpty)
+            .opacity(model.isGenerating || promptIsEmpty ? 0.55 : 1)
         }
     }
 }
