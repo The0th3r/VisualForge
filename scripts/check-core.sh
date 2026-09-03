@@ -15,6 +15,8 @@ CLANG_MODULE_CACHE_PATH="$BUILD_ROOT/ModuleCache" swiftc \
     -sdk "$SDK_PATH" \
     -target "$ARCH-apple-macosx14.0" \
     "$PROJECT_DIR/Sources/VisualForge/Models/JSONValue.swift" \
+    "$PROJECT_DIR/Sources/VisualForge/Models/ReferenceImage.swift" \
+    "$PROJECT_DIR/Sources/VisualForge/Models/ImageModelPreset.swift" \
     "$PROJECT_DIR/Sources/VisualForge/Models/Generation.swift" \
     "$PROJECT_DIR/Sources/VisualForge/Models/ProviderConfiguration.swift" \
     "$PROJECT_DIR/Sources/VisualForge/Services/AtlasCloudClient.swift" \

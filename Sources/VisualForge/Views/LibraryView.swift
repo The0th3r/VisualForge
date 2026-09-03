@@ -158,6 +158,17 @@ private struct GenerationCard: View {
             .overlay(alignment: .topTrailing) {
                 StatusPill(status: record.status).padding(10)
             }
+            .overlay(alignment: .topLeading) {
+                if let references = record.referenceImages, !references.isEmpty {
+                    Label("\(references.count) REF", systemImage: "photo.on.rectangle.angled")
+                        .font(.system(size: 8, weight: .heavy, design: .rounded))
+                        .foregroundStyle(ForgePalette.text)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.72), in: Capsule())
+                        .padding(10)
+                }
+            }
 
             VStack(alignment: .leading, spacing: 9) {
                 Text(record.prompt)
@@ -249,6 +260,12 @@ private struct GenerationDetailView: View {
                         if let negative = record.negativePrompt, !negative.isEmpty {
                             recipeSection("Negative prompt", text: negative)
                         }
+                        if let references = record.referenceImages, !references.isEmpty {
+                            recipeSection(
+                                "Reference images",
+                                text: references.enumerated().map { "\($0.offset + 1). \($0.element.displayName)" }.joined(separator: "\n")
+                            )
+                        }
                         VStack(alignment: .leading, spacing: 8) {
                             ForgeFieldLabel(title: "Details")
                             detailRow("Provider", record.provider)
@@ -257,6 +274,9 @@ private struct GenerationDetailView: View {
                                 detailRow("Prediction", predictionID)
                             }
                             detailRow("Files", "\(record.localPaths.count)")
+                            if let references = record.referenceImages, !references.isEmpty {
+                                detailRow("References", "\(references.count)")
+                            }
                         }
 
                         if let error = record.errorMessage {

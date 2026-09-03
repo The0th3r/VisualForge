@@ -17,7 +17,7 @@ struct ProviderConfiguration: Codable, Equatable, Sendable {
             baseURL: "https://api.atlascloud.ai",
             generationPath: "/api/v1/model/generateImage",
             predictionPath: "/api/v1/model/prediction/{id}",
-            defaultModel: "seedream-3.0",
+            defaultModel: ImageModelPreset.seedreamV5Pro.id,
             outputFolder: pictures.appendingPathComponent("Visual Forge", isDirectory: true).path,
             pollingInterval: 2
         )
@@ -26,9 +26,13 @@ struct ProviderConfiguration: Codable, Equatable, Sendable {
     static func load() -> ProviderConfiguration {
         guard
             let data = UserDefaults.standard.data(forKey: "visualForge.providerConfiguration"),
-            let saved = try? JSONDecoder().decode(ProviderConfiguration.self, from: data)
+            var saved = try? JSONDecoder().decode(ProviderConfiguration.self, from: data)
         else {
             return .atlasCloudDefault
+        }
+        if saved.defaultModel == "seedream-3.0" {
+            saved.defaultModel = ImageModelPreset.seedreamV5Pro.id
+            saved.save()
         }
         return saved
     }

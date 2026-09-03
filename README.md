@@ -9,7 +9,11 @@ The visual system comes directly from the supplied logo: near-black forged metal
 - Atlas Cloud's documented `generateImage` and prediction flow
 - Provider URL and endpoint configuration for compatible cloud backends
 - API key storage in macOS Keychain
-- Prompt, negative prompt, model ID, optional canvas, seed, and model-specific JSON
+- Capability-aware model presets plus a Custom model mode
+- Unified Seedream v5.0 Pro preset that automatically routes to text-to-image without references or `bytedance/seedream-v5.0-pro/edit` when references are attached
+- Local-file and URL reference stacks with 1–10 JPEG, PNG, WEBP, BMP, TIFF, GIF, HEIC, or HEIF images
+- Seedream controls for all documented inputs: 13 sizes, JPEG/PNG, opaque/transparent edit backgrounds, deep thinking, prompt optimization, and URL/Base64 output
+- Generic model ID, optional canvas, negative prompt, seed, and additional JSON for custom endpoints
 - Automatic polling, cancellation, timeout, and clear provider errors
 - Local image downloads plus adjacent JSON recipe metadata
 - Searchable generation history and Finder integration
@@ -30,9 +34,9 @@ Atlas Cloud defaults:
 - Base URL: `https://api.atlascloud.ai`
 - Generate: `POST /api/v1/model/generateImage`
 - Poll: `GET /api/v1/model/prediction/{id}`
-- Model: `seedream-3.0`
+- Default preset: `bytedance/seedream-v5.0-pro/text-to-image`
 
-The first request uses only `model` and `prompt` unless optional controls are enabled. Atlas Cloud models can have different parameter schemas, so model-specific values can be supplied as a JSON object in the advanced section.
+The Seedream v5.0 Pro preset submits the model's documented defaults explicitly and saves either URL-based or Base64 output as a normal local image. With no references it calls `bytedance/seedream-v5.0-pro/text-to-image`; adding any reference switches the request to `bytedance/seedream-v5.0-pro/edit`. Local references are encoded as Base64 data URLs only for submission, while lightweight file references are kept in recipe metadata. Preset-owned parameters take precedence over duplicate keys in Additional JSON. Switch to **Custom model** to enter another Atlas model ID and use generic controls while a dedicated preset is not yet available.
 
 ## Build the macOS app
 

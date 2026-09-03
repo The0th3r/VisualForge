@@ -83,7 +83,7 @@ struct SettingsView: View {
             }
 
             settingsField("Default model ID", hint: "Editable for every generation") {
-                TextField("seedream-3.0", text: $draftSettings.defaultModel)
+                TextField(ImageModelPreset.seedreamV5Pro.id, text: $draftSettings.defaultModel)
                     .forgeField()
                     .font(.system(size: 12, design: .monospaced))
             }

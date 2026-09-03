@@ -67,42 +67,139 @@ enum CanvasPreset: String, CaseIterable, Identifiable {
 struct GenerationDraft: Equatable {
     var prompt = ""
     var negativePrompt = ""
-    var model = "seedream-3.0"
+    var model = ImageModelPreset.seedreamV5Pro.id
+    var selectedPresetID = ImageModelPreset.seedreamV5Pro.id
     var canvas: CanvasPreset = .modelDefault
     var usesSeed = false
     var seed = String(Int.random(in: 1...999_999_999))
+    var size = ImageModelPreset.seedreamV5Pro.capabilities.defaultSize ?? ""
+    var outputFormat = ImageModelPreset.seedreamV5Pro.capabilities.defaultOutputFormat ?? ""
+    var thinking = ImageModelPreset.seedreamV5Pro.capabilities.defaultThinking ?? ""
+    var promptOptimizationMode = ImageModelPreset.seedreamV5Pro.capabilities.defaultPromptOptimizationMode ?? ""
+    var enableBase64Output = false
+    var referenceImages: [ReferenceImage] = []
+    var background = ImageModelPreset.seedreamV5Pro.capabilities.referenceImages?.defaultBackground ?? "opaque"
     var advancedJSON = "{}"
+
+    var selectedPreset: ImageModelPreset? {
+        ImageModelCatalog.preset(id: selectedPresetID)
+    }
+
+    var routedModelID: String {
+        selectedPreset?.modelID(referenceCount: referenceImages.count) ?? model
+    }
+
+    var isEditing: Bool {
+        guard let editModelID = selectedPreset?.capabilities.referenceImages?.editModelID else { return false }
+        return !referenceImages.isEmpty && routedModelID == editModelID
+    }
+
+    mutating func selectPreset(_ id: String) {
+        guard let preset = ImageModelCatalog.preset(id: id) else {
+            selectedPresetID = id
+            return
+        }
+        selectedPresetID = preset.id
+        model = preset.id
+        size = preset.capabilities.defaultSize ?? ""
+        outputFormat = preset.capabilities.defaultOutputFormat ?? ""
+        thinking = preset.capabilities.defaultThinking ?? ""
+        promptOptimizationMode = preset.capabilities.defaultPromptOptimizationMode ?? ""
+        enableBase64Output = false
+        background = preset.capabilities.referenceImages?.defaultBackground ?? "opaque"
+    }
 
     func request() throws -> GenerationRequest {
         let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanModel = routedModelID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanPrompt.isEmpty else { throw ForgeError.missingPrompt }
         guard !cleanModel.isEmpty else { throw ForgeError.missingModel }
 
         var parameters = try JSONValue.object(from: advancedJSON)
-        let protectedKeys: Set<String> = ["model", "prompt"]
+        var protectedKeys: Set<String> = ["model", "prompt"]
+        protectedKeys.formUnion(selectedPreset?.capabilities.managedParameterKeys ?? [])
         parameters = parameters.filter { !protectedKeys.contains($0.key) }
 
-        let cleanNegative = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanNegative.isEmpty {
-            parameters["negative_prompt"] = .string(cleanNegative)
-        }
-        if let dimensions = canvas.dimensions {
-            parameters["width"] = .number(Double(dimensions.width))
-            parameters["height"] = .number(Double(dimensions.height))
-        }
-        if usesSeed {
-            guard let numericSeed = Int(seed.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                throw ForgeError.invalidSeed
+        var cleanNegative: String?
+        if let preset = selectedPreset {
+            let capabilities = preset.capabilities
+            if let defaultSize = capabilities.defaultSize {
+                let selectedSize = capabilities.sizeOptions.contains { $0.apiValue == size } ? size : defaultSize
+                parameters["size"] = .string(selectedSize)
             }
-            parameters["seed"] = .number(Double(numericSeed))
+            if let defaultFormat = capabilities.defaultOutputFormat {
+                let selectedFormat = capabilities.outputFormats.contains { $0.value == outputFormat }
+                    ? outputFormat
+                    : defaultFormat
+                parameters["output_format"] = .string(selectedFormat)
+            }
+            if let defaultThinking = capabilities.defaultThinking {
+                let selectedThinking = capabilities.thinkingOptions.contains { $0.value == thinking }
+                    ? thinking
+                    : defaultThinking
+                parameters["thinking"] = .string(selectedThinking)
+            }
+            if let defaultMode = capabilities.defaultPromptOptimizationMode {
+                let selectedMode = capabilities.promptOptimizationModes.contains { $0.value == promptOptimizationMode }
+                    ? promptOptimizationMode
+                    : defaultMode
+                parameters["prompt_optimization_mode"] = .string(selectedMode)
+            }
+            if capabilities.supportsBase64Output {
+                parameters["enable_base64_output"] = .bool(enableBase64Output)
+            }
+            if let imageCapability = capabilities.referenceImages, !referenceImages.isEmpty {
+                guard referenceImages.count <= imageCapability.maximumCount else {
+                    throw ForgeError.tooManyReferenceImages(maximum: imageCapability.maximumCount)
+                }
+                let selectedBackground = imageCapability.backgroundOptions.contains { $0.value == background }
+                    ? background
+                    : imageCapability.defaultBackground
+                if selectedBackground == "transparent" {
+                    guard outputFormat == "png" else { throw ForgeError.transparentBackgroundRequiresPNGOutput }
+                    guard referenceImages.count == 1, referenceImages[0].canBeTransparentPNGReference else {
+                        throw ForgeError.transparentBackgroundRequiresSinglePNG
+                    }
+                }
+                parameters["background"] = .string(selectedBackground)
+            }
+            if capabilities.supportsNegativePrompt {
+                let negative = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                cleanNegative = negative.isEmpty ? nil : negative
+                if let cleanNegative {
+                    parameters["negative_prompt"] = .string(cleanNegative)
+                }
+            }
+            if capabilities.supportsSeed, usesSeed {
+                guard let numericSeed = Int(seed.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                    throw ForgeError.invalidSeed
+                }
+                parameters["seed"] = .number(Double(numericSeed))
+            }
+        } else {
+            let negative = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            cleanNegative = negative.isEmpty ? nil : negative
+            if let cleanNegative {
+                parameters["negative_prompt"] = .string(cleanNegative)
+            }
+            if let dimensions = canvas.dimensions {
+                parameters["width"] = .number(Double(dimensions.width))
+                parameters["height"] = .number(Double(dimensions.height))
+            }
+            if usesSeed {
+                guard let numericSeed = Int(seed.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                    throw ForgeError.invalidSeed
+                }
+                parameters["seed"] = .number(Double(numericSeed))
+            }
         }
 
         return GenerationRequest(
             model: cleanModel,
             prompt: cleanPrompt,
-            negativePrompt: cleanNegative.isEmpty ? nil : cleanNegative,
-            parameters: parameters
+            negativePrompt: cleanNegative,
+            parameters: parameters,
+            referenceImages: selectedPreset == nil ? [] : referenceImages
         )
     }
 }
@@ -112,6 +209,16 @@ struct GenerationRequest: Sendable {
     let prompt: String
     let negativePrompt: String?
     let parameters: [String: JSONValue]
+    let referenceImages: [ReferenceImage]
+
+    var preferredOutputFileExtension: String? {
+        guard case .string(let value) = parameters["output_format"] else { return nil }
+        switch value.lowercased() {
+        case "jpeg", "jpg": return "jpg"
+        case "png": return "png"
+        default: return nil
+        }
+    }
 }
 
 enum GenerationStatus: String, Codable, Sendable {
@@ -160,6 +267,7 @@ struct GenerationRecord: Identifiable, Codable, Equatable, Sendable {
     let prompt: String
     let negativePrompt: String?
     let parameters: [String: JSONValue]
+    let referenceImages: [ReferenceImage]?
     var status: GenerationStatus
     var remotePredictionID: String?
     var remoteStatus: String?
@@ -174,6 +282,7 @@ struct GenerationRecord: Identifiable, Codable, Equatable, Sendable {
         prompt = request.prompt
         negativePrompt = request.negativePrompt
         parameters = request.parameters
+        referenceImages = request.referenceImages.isEmpty ? nil : request.referenceImages
         status = .queued
         localPaths = []
     }
@@ -197,6 +306,12 @@ enum ForgeError: LocalizedError, Equatable {
     case missingModel
     case missingAPIKey
     case invalidSeed
+    case invalidReferenceImageURL
+    case unsupportedReferenceImage(String)
+    case unreadableReferenceImage(String)
+    case tooManyReferenceImages(maximum: Int)
+    case transparentBackgroundRequiresPNGOutput
+    case transparentBackgroundRequiresSinglePNG
     case invalidAdvancedJSON
     case advancedJSONMustBeObject
     case invalidBaseURL
@@ -216,6 +331,12 @@ enum ForgeError: LocalizedError, Equatable {
         case .missingModel: "Enter an Atlas Cloud model ID."
         case .missingAPIKey: "Add your Atlas Cloud API key in Connections."
         case .invalidSeed: "The seed must be a whole number."
+        case .invalidReferenceImageURL: "Enter a valid HTTP or HTTPS image URL."
+        case .unsupportedReferenceImage(let name): "\(name) is not a supported reference-image format."
+        case .unreadableReferenceImage(let name): "Visual Forge could not read the reference image \(name)."
+        case .tooManyReferenceImages(let maximum): "This model accepts at most \(maximum) reference images."
+        case .transparentBackgroundRequiresPNGOutput: "Transparent background requires PNG output."
+        case .transparentBackgroundRequiresSinglePNG: "Transparent background requires exactly one PNG reference image with an alpha channel."
         case .invalidAdvancedJSON: "Advanced parameters contain invalid JSON."
         case .advancedJSONMustBeObject: "Advanced parameters must be a JSON object."
         case .invalidBaseURL: "The provider base URL is invalid."

@@ -30,7 +30,12 @@ final class VisualForgeModel: ObservableObject {
         let configuration = ProviderConfiguration.load()
         settings = configuration
         var startingDraft = GenerationDraft()
-        startingDraft.model = configuration.defaultModel
+        if ImageModelCatalog.preset(id: configuration.defaultModel) != nil {
+            startingDraft.selectPreset(configuration.defaultModel)
+        } else {
+            startingDraft.selectedPresetID = ImageModelCatalog.customSelectionID
+            startingDraft.model = configuration.defaultModel
+        }
         draft = startingDraft
         self.client = client
         self.library = library
@@ -62,6 +67,66 @@ final class VisualForgeModel: ObservableObject {
 
     var latestCompletedGeneration: GenerationRecord? {
         generations.first { $0.status == .complete && $0.primaryPath != nil }
+    }
+
+    func selectPreset(_ id: String) {
+        draft.selectPreset(id)
+    }
+
+    func addReferenceFiles(_ urls: [URL]) {
+        guard let capability = draft.selectedPreset?.capabilities.referenceImages else { return }
+        let existing = Set(draft.referenceImages.map(\.value))
+        let valid = urls.filter {
+            ReferenceImage.supportedExtensions.contains($0.pathExtension.lowercased()) && !existing.contains($0.path)
+        }
+        let remaining = max(0, capability.maximumCount - draft.referenceImages.count)
+        draft.referenceImages.append(contentsOf: valid.prefix(remaining).map(ReferenceImage.init(localURL:)))
+        if valid.count > remaining || urls.count != valid.count {
+            showNotice(.init(
+                kind: .info,
+                message: "Added supported, non-duplicate images up to the \(capability.maximumCount)-image limit."
+            ))
+        }
+        normalizeTransparentBackground()
+    }
+
+    func addReferenceURL(_ input: String) {
+        guard let capability = draft.selectedPreset?.capabilities.referenceImages else { return }
+        do {
+            let url = try ReferenceImage.validatedRemoteURL(input)
+            guard !draft.referenceImages.contains(where: { $0.value == url.absoluteString }) else {
+                showNotice(.init(kind: .info, message: "That reference URL is already in the stack."))
+                return
+            }
+            guard draft.referenceImages.count < capability.maximumCount else {
+                throw ForgeError.tooManyReferenceImages(maximum: capability.maximumCount)
+            }
+            draft.referenceImages.append(ReferenceImage(remoteURL: url))
+            normalizeTransparentBackground()
+        } catch {
+            showNotice(.init(kind: .error, message: error.localizedDescription))
+        }
+    }
+
+    func removeReferenceImage(_ id: UUID) {
+        draft.referenceImages.removeAll { $0.id == id }
+        normalizeTransparentBackground()
+    }
+
+    func setOutputFormat(_ value: String) {
+        draft.outputFormat = value
+        if value != "png", draft.background == "transparent" {
+            draft.background = "opaque"
+        }
+    }
+
+    func setBackground(_ value: String) {
+        if value == "transparent" {
+            guard draft.referenceImages.count == 1,
+                  draft.referenceImages[0].canBeTransparentPNGReference else { return }
+            draft.outputFormat = "png"
+        }
+        draft.background = value
     }
 
     func generate() {
@@ -123,7 +188,12 @@ final class VisualForgeModel: ObservableObject {
             settings.save()
             hasAPIKey = ((try KeychainStore.readAPIKey()) ?? nil)?.isEmpty == false
             if draft.model.isEmpty || draft.model == oldDefaultModel {
-                draft.model = newSettings.defaultModel
+                if ImageModelCatalog.preset(id: newSettings.defaultModel) != nil {
+                    draft.selectPreset(newSettings.defaultModel)
+                } else {
+                    draft.selectedPresetID = ImageModelCatalog.customSelectionID
+                    draft.model = newSettings.defaultModel
+                }
             }
             showNotice(.init(kind: .success, message: "Connection settings saved."))
         } catch {
@@ -142,18 +212,54 @@ final class VisualForgeModel: ObservableObject {
     }
 
     func reforge(_ record: GenerationRecord) {
-        draft.prompt = record.prompt
-        draft.negativePrompt = record.negativePrompt ?? ""
-        draft.model = record.model
-        draft.canvas = .modelDefault
-        draft.usesSeed = false
-        let customParameters = record.parameters.filter {
-            !["negative_prompt", "width", "height", "seed"].contains($0.key)
+        var restored = GenerationDraft()
+        restored.prompt = record.prompt
+        restored.model = record.model
+
+        let managedKeys: Set<String>
+        if let preset = ImageModelCatalog.preset(id: record.model) {
+            restored.selectPreset(preset.id)
+            restored.referenceImages = record.referenceImages ?? []
+            managedKeys = preset.capabilities.managedParameterKeys
+            if case .string(let value) = record.parameters["size"] {
+                restored.size = value
+            }
+            if case .string(let value) = record.parameters["output_format"] {
+                restored.outputFormat = value
+            }
+            if case .string(let value) = record.parameters["thinking"] {
+                restored.thinking = value
+            }
+            if case .string(let value) = record.parameters["prompt_optimization_mode"] {
+                restored.promptOptimizationMode = value
+            }
+            if case .bool(let value) = record.parameters["enable_base64_output"] {
+                restored.enableBase64Output = value
+            }
+            if case .string(let value) = record.parameters["background"] {
+                restored.background = value
+            }
+        } else {
+            restored.selectedPresetID = ImageModelCatalog.customSelectionID
+            restored.negativePrompt = record.negativePrompt ?? ""
+            if case .number(let width) = record.parameters["width"],
+               case .number(let height) = record.parameters["height"] {
+                restored.canvas = CanvasPreset.allCases.first {
+                    $0.dimensions?.width == Int(width) && $0.dimensions?.height == Int(height)
+                } ?? .modelDefault
+            }
+            if case .number(let seed) = record.parameters["seed"] {
+                restored.usesSeed = true
+                restored.seed = String(Int(seed))
+            }
+            managedKeys = ["negative_prompt", "width", "height", "seed"]
         }
+        let customParameters = record.parameters.filter { !managedKeys.contains($0.key) }
         if let data = try? JSONEncoder().encode(JSONValue.object(customParameters)),
            let json = String(data: data, encoding: .utf8) {
-            draft.advancedJSON = json
+            restored.advancedJSON = json
         }
+        draft = restored
         selection = .create
     }
 
@@ -225,7 +331,8 @@ final class VisualForgeModel: ObservableObject {
                 let output = try await client.download(
                     output: remoteOutput,
                     apiKey: apiKey,
-                    configuration: configuration.atlasConfiguration
+                    configuration: configuration.atlasConfiguration,
+                    preferredFileExtension: request.preferredOutputFileExtension
                 )
                 let path = try await library.saveOutput(
                     output,
@@ -260,6 +367,13 @@ final class VisualForgeModel: ObservableObject {
         guard let index = generations.firstIndex(where: { $0.id == id }) else { return }
         mutation(&generations[index])
         persistLibrary()
+    }
+
+    private func normalizeTransparentBackground() {
+        if draft.background == "transparent",
+           (draft.referenceImages.count != 1 || !draft.referenceImages[0].canBeTransparentPNGReference) {
+            draft.background = "opaque"
+        }
     }
 
     private func persistLibrary() {

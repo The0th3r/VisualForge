@@ -13,13 +13,7 @@ actor AtlasCloudClient {
         apiKey: String
     ) async throws -> String {
         let url = try endpoint(baseURL: configuration.baseURL, path: configuration.generationPath)
-        var payload: [String: Any] = [
-            "model": generation.model,
-            "prompt": generation.prompt
-        ]
-        for (key, value) in generation.parameters {
-            payload[key] = value.foundationValue
-        }
+        let payload = try Self.payload(for: generation)
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -30,6 +24,20 @@ actor AtlasCloudClient {
 
         let data = try await perform(request)
         return try Self.decodeSubmission(data: data)
+    }
+
+    static func payload(for generation: GenerationRequest) throws -> [String: Any] {
+        var payload: [String: Any] = [
+            "model": generation.model,
+            "prompt": generation.prompt
+        ]
+        for (key, value) in generation.parameters {
+            payload[key] = value.foundationValue
+        }
+        if !generation.referenceImages.isEmpty {
+            payload["images"] = try generation.referenceImages.map { try $0.apiValue() }
+        }
+        return payload
     }
 
     func prediction(
@@ -54,13 +62,14 @@ actor AtlasCloudClient {
     func download(
         output: String,
         apiKey: String,
-        configuration: AtlasConfiguration
+        configuration: AtlasConfiguration,
+        preferredFileExtension: String? = nil
     ) async throws -> DownloadedOutput {
         if output.lowercased().hasPrefix("data:image/") {
             return try Self.decodeDataURL(output)
         }
         guard let url = URL(string: output), let scheme = url.scheme, ["http", "https"].contains(scheme) else {
-            throw ForgeError.invalidOutputURL
+            return try Self.decodeRawBase64(output, preferredFileExtension: preferredFileExtension)
         }
 
         var request = URLRequest(url: url)
@@ -188,6 +197,44 @@ actor AtlasCloudClient {
             .replacingOccurrences(of: "data:", with: "")
             .replacingOccurrences(of: ";base64", with: "")
         return DownloadedOutput(data: data, fileExtension: fileExtension(contentType: contentType, url: nil))
+    }
+
+    static func decodeRawBase64(
+        _ value: String,
+        preferredFileExtension: String? = nil
+    ) throws -> DownloadedOutput {
+        let encoded = value.filter { !$0.isWhitespace }
+        let base64Characters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
+        guard encoded.count >= 8,
+              encoded.unicodeScalars.allSatisfy(base64Characters.contains),
+              let data = Data(base64Encoded: encoded),
+              !data.isEmpty
+        else {
+            throw ForgeError.invalidOutputURL
+        }
+        let detected = imageExtension(for: data)
+        let fallback = normalizedFileExtension(preferredFileExtension) ?? "png"
+        return DownloadedOutput(data: data, fileExtension: detected ?? fallback)
+    }
+
+    private static func imageExtension(for data: Data) -> String? {
+        let bytes = [UInt8](data.prefix(12))
+        if bytes.starts(with: [0xFF, 0xD8, 0xFF]) { return "jpg" }
+        if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return "png" }
+        if bytes.count >= 12,
+           String(bytes: bytes[0..<4], encoding: .ascii) == "RIFF",
+           String(bytes: bytes[8..<12], encoding: .ascii) == "WEBP" {
+            return "webp"
+        }
+        return nil
+    }
+
+    private static func normalizedFileExtension(_ value: String?) -> String? {
+        switch value?.lowercased() {
+        case "jpeg", "jpg": return "jpg"
+        case "png": return "png"
+        default: return nil
+        }
     }
 
     private static func fileExtension(contentType: String?, url: URL?) -> String {
