@@ -10,6 +10,8 @@ enum VisualForgeCoreChecks {
         try checkProviderFailure()
         try checkAdvancedParameterProtection()
         try checkSeedreamPresetRequest()
+        try checkGrokImaginePresetRequest()
+        try checkGrokImagineAutoRouting()
         try checkSeedreamAutoRouting()
         try checkLocalReferenceEncoding()
         try checkTransparentBackgroundRules()
@@ -105,6 +107,128 @@ enum VisualForgeCoreChecks {
             try require((1_048_576...4_194_304).contains(pixels), "Seedream pixel bounds")
             try require((1.0 / 16.0...16.0).contains(ratio), "Seedream aspect-ratio bounds")
         }
+    }
+
+    private static func checkGrokImaginePresetRequest() throws {
+        let preset = ImageModelPreset.grokImagineImage2
+        try require(ImageModelCatalog.preset(id: preset.id) == preset, "Grok preset catalog entry")
+        try require(preset.capabilities.promptMaximumCharacters == 8_000, "Grok prompt character limit")
+        try require(preset.capabilities.imageCountOptions == [1, 2, 3, 4], "Grok image count options")
+        try require(preset.capabilities.aspectRatioOptions.map(\.value) == [
+            "1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2",
+            "9:19.5", "19.5:9", "9:20", "20:9", "1:2", "2:1"
+        ], "Grok documented aspect ratios")
+        try require(
+            preset.capabilities.price(resolution: "2k", quality: "medium")?.centsPerImage == 8,
+            "Grok price matrix"
+        )
+
+        var draft = GenerationDraft()
+        draft.selectPreset(preset.id)
+
+        draft.prompt = "A collage of London landmarks in a stenciled street-art style."
+        draft.imageCount = 4
+        draft.aspectRatio = "19.5:9"
+        draft.resolution = "2k"
+        draft.quality = "low"
+        draft.enableBase64Output = true
+        draft.advancedJSON = #"{"num_images":99,"aspect_ratio":"wrong","resolution":"wrong","quality":"wrong","enable_base64_output":false,"custom_flag":"kept"}"#
+
+        let request = try draft.request()
+        try require(request.model == preset.id, "Grok model ID")
+        try require(request.parameters["num_images"] == .number(4), "Grok image count")
+        try require(request.parameters["aspect_ratio"] == .string("19.5:9"), "Grok aspect ratio")
+        try require(request.parameters["resolution"] == .string("2k"), "Grok resolution")
+        try require(request.parameters["quality"] == .string("low"), "Grok quality")
+        try require(request.parameters["enable_base64_output"] == .bool(true), "Grok Base64 output")
+        try require(request.parameters["custom_flag"] == .string("kept"), "Grok additional JSON preserved")
+        try require(request.parameters["size"] == nil, "Seedream size omitted for Grok")
+        try require(request.parameters["output_format"] == nil, "Seedream output format omitted for Grok")
+        try require(request.parameters["thinking"] == nil, "Seedream thinking omitted for Grok")
+        try require(request.parameters["prompt_optimization_mode"] == nil, "Seedream optimization omitted for Grok")
+        try require(request.referenceImages.isEmpty, "text-only Grok request has no references")
+
+        draft.imageCount = 99
+        draft.aspectRatio = "invalid"
+        draft.resolution = "invalid"
+        draft.quality = "invalid"
+        let defaults = try draft.request()
+        try require(defaults.parameters["num_images"] == .number(1), "Grok image count fallback")
+        try require(defaults.parameters["aspect_ratio"] == .string("1:1"), "Grok aspect-ratio fallback")
+        try require(defaults.parameters["resolution"] == .string("1k"), "Grok resolution fallback")
+        try require(defaults.parameters["quality"] == .string("medium"), "Grok quality fallback")
+
+        draft.prompt = String(repeating: "a", count: 8_001)
+        do {
+            _ = try draft.request()
+            throw CheckFailure(label: "Grok oversized prompt should be rejected")
+        } catch ForgeError.promptTooLong(maximum: 8_000) {
+            // Expected.
+        }
+    }
+
+    private static func checkGrokImagineAutoRouting() throws {
+        let preset = ImageModelPreset.grokImagineImage2
+        guard let editCapability = preset.capabilities.referenceImages else {
+            throw CheckFailure(label: "Grok edit capability missing")
+        }
+        try require(editCapability.editModelID == "xai/grok-imagine-image-2.0/edit", "Grok edit model ID")
+        try require(editCapability.payloadParameter == "image_urls", "Grok edit image parameter")
+        try require(editCapability.minimumCount == 1, "Grok minimum reference count")
+        try require(editCapability.maximumCount == 3, "Grok maximum reference count")
+        try require(editCapability.displayIndexOffset == 0, "Grok prompt reference numbering")
+
+        var draft = GenerationDraft()
+        draft.selectPreset(preset.id)
+        draft.prompt = "Use <IMAGE_0> as the subject and <IMAGE_1> as the setting."
+        draft.referenceImages = [
+            ReferenceImage(remoteURL: try ReferenceImage.validatedRemoteURL("https://example.com/subject.png")),
+            ReferenceImage(remoteURL: try ReferenceImage.validatedRemoteURL("https://example.com/setting.png"))
+        ]
+        draft.resetAspectRatioForCurrentRoute()
+        draft.advancedJSON = #"{"image_urls":["wrong"],"background":"wrong","custom_flag":"kept"}"#
+
+        try require(draft.isEditing, "Grok edit route selected")
+        try require(draft.routedAspectRatioOptions.count == 14, "Grok edit aspect ratios include auto")
+        try require(draft.aspectRatio == "auto", "Grok edit aspect ratio defaults to auto")
+
+        let request = try draft.request()
+        try require(request.model == editCapability.editModelID, "automatic Grok edit model route")
+        try require(request.referenceImages.count == 2, "Grok edit references attached")
+        try require(request.referenceImageParameter == "image_urls", "Grok edit request image parameter")
+        try require(request.parameters["aspect_ratio"] == .string("auto"), "Grok edit auto aspect ratio")
+        try require(request.parameters["background"] == .string("wrong"), "unmanaged Grok background preserved")
+        try require(request.parameters["custom_flag"] == .string("kept"), "Grok edit custom parameter preserved")
+
+        let payload = try AtlasCloudClient.payload(for: request)
+        try require(payload["images"] == nil, "Seedream image key omitted for Grok edit")
+        try require(
+            payload["image_urls"] as? [String] == [
+                "https://example.com/subject.png",
+                "https://example.com/setting.png"
+            ],
+            "Grok edit image_urls payload"
+        )
+
+        draft.referenceImages.append(
+            ReferenceImage(remoteURL: try ReferenceImage.validatedRemoteURL("https://example.com/third.png"))
+        )
+        _ = try draft.request()
+        draft.referenceImages.append(
+            ReferenceImage(remoteURL: try ReferenceImage.validatedRemoteURL("https://example.com/fourth.png"))
+        )
+        do {
+            _ = try draft.request()
+            throw CheckFailure(label: "Grok fourth reference should be rejected")
+        } catch ForgeError.tooManyReferenceImages(maximum: 3) {
+            // Expected.
+        }
+
+        draft.referenceImages = []
+        draft.resetAspectRatioForCurrentRoute()
+        let textRequest = try draft.request()
+        try require(textRequest.model == preset.id, "automatic Grok text route")
+        try require(textRequest.parameters["aspect_ratio"] == .string("1:1"), "Grok text aspect ratio restored")
     }
 
     private static func checkSeedreamAutoRouting() throws {

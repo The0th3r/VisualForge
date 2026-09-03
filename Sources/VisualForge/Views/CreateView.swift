@@ -50,7 +50,11 @@ struct CreateView: View {
             blueprintHeader
             PromptEditorView(
                 input: model.promptInput,
-                recommendedWordLimit: model.draft.selectedPreset?.capabilities.promptRecommendedWordLimit
+                recommendedWordLimit: model.draft.selectedPreset?.capabilities.promptRecommendedWordLimit,
+                maximumCharacters: model.draft.selectedPreset?.capabilities.promptMaximumCharacters,
+                placeholder: model.draft.isEditing
+                    ? "Describe what to change in the reference image…"
+                    : "Describe the scene, composition, light, texture, and mood…"
             )
             modelSelector
             if let preset = model.draft.selectedPreset {
@@ -71,7 +75,7 @@ struct CreateView: View {
                 .font(.system(size: 15, weight: .bold, design: .rounded))
                 .foregroundStyle(ForgePalette.text)
             Spacer()
-            Text("TEXT → IMAGE")
+            Text(model.draft.isEditing ? "IMAGE → IMAGE" : "TEXT → IMAGE")
                 .font(.system(size: 9, weight: .heavy, design: .rounded))
                 .tracking(1.2)
                 .foregroundStyle(ForgePalette.violet)
@@ -140,11 +144,12 @@ struct CreateView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 modelTag(preset.maker.uppercased(), color: ForgePalette.violet)
-                modelTag("\(preset.outputCount) IMAGE", color: ForgePalette.electricBlue)
-                modelTag("1.5K / 2K", color: ForgePalette.gold)
+                let outputCount = selectedOutputCount(for: preset)
+                modelTag("\(outputCount) \(outputCount == 1 ? "IMAGE" : "IMAGES")", color: ForgePalette.electricBlue)
+                modelTag(preset.resolutionSummary, color: ForgePalette.gold)
                 modelTag(model.draft.isEditing ? "EDIT" : "TEXT", color: model.draft.isEditing ? ForgePalette.ember : ForgePalette.success)
             }
-            Text(preset.summary)
+            Text(model.draft.isEditing ? preset.capabilities.referenceImages?.editSummary ?? preset.summary : preset.summary)
                 .font(.system(size: 11, design: .rounded))
                 .foregroundStyle(ForgePalette.muted)
                 .lineSpacing(3)
@@ -170,9 +175,105 @@ struct CreateView: View {
     private func presetControls(_ preset: ImageModelPreset) -> some View {
         let selectedSize = preset.capabilities.sizeOptions.first { $0.apiValue == model.draft.size }
             ?? preset.capabilities.sizeOptions.first
+        let aspectRatioOptions = model.draft.routedAspectRatioOptions
+        let selectedAspectRatio = aspectRatioOptions.first { $0.value == model.draft.aspectRatio }
+            ?? aspectRatioOptions.first
         return VStack(alignment: .leading, spacing: 17) {
             if let imageCapability = preset.capabilities.referenceImages {
                 referenceImageControls(imageCapability)
+            }
+
+            if !preset.capabilities.imageCountOptions.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForgeFieldLabel(title: "Number of images", detail: "Each image is billed separately")
+                    Picker("Number of images", selection: $model.draft.imageCount) {
+                        ForEach(preset.capabilities.imageCountOptions, id: \.self) { count in
+                            Text("\(count)").tag(count)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                }
+            }
+
+            if let selectedAspectRatio {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForgeFieldLabel(
+                        title: "Aspect ratio",
+                        detail: "\(aspectRatioOptions.count) documented ratios"
+                    )
+                    Menu {
+                        ForEach(aspectRatioOptions) { choice in
+                            Button {
+                                model.draft.aspectRatio = choice.value
+                            } label: {
+                                let label = "\(choice.title) · \(choice.detail)"
+                                if model.draft.aspectRatio == choice.value {
+                                    Label(label, systemImage: "checkmark")
+                                } else {
+                                    Text(label)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            aspectRatioIcon(selectedAspectRatio.value)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(selectedAspectRatio.title)
+                                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(ForgePalette.text)
+                                Text(selectedAspectRatio.detail)
+                                    .font(.system(size: 10, design: .rounded))
+                                    .foregroundStyle(ForgePalette.muted)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(ForgePalette.muted)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: 50)
+                        .background(Color.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(ForgePalette.line, lineWidth: 1)
+                        )
+                    }
+                    .menuStyle(.borderlessButton)
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if !preset.capabilities.resolutionOptions.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForgeFieldLabel(title: "Resolution", detail: resolutionDetail(preset))
+                    Picker("Resolution", selection: $model.draft.resolution) {
+                        ForEach(preset.capabilities.resolutionOptions) { choice in
+                            Text(choice.title).tag(choice.value)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                }
+            }
+
+            if !preset.capabilities.qualityOptions.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForgeFieldLabel(title: "Quality", detail: qualityDetail(preset))
+                    Picker("Quality", selection: $model.draft.quality) {
+                        ForEach(preset.capabilities.qualityOptions) { choice in
+                            Text(choice.title).tag(choice.value)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                }
+            }
+
+            if let pricing = pricingSummary(preset) {
+                Label(pricing, systemImage: "dollarsign.circle.fill")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(ForgePalette.gold)
             }
 
             if let selectedSize {
@@ -237,7 +338,8 @@ struct CreateView: View {
             }
 
             if let imageCapability = preset.capabilities.referenceImages,
-               !model.draft.referenceImages.isEmpty {
+               !model.draft.referenceImages.isEmpty,
+               !imageCapability.backgroundOptions.isEmpty {
                 backgroundControls(imageCapability)
             }
 
@@ -318,9 +420,12 @@ struct CreateView: View {
                 }
             }
 
-            Label(speedSummary, systemImage: "speedometer")
-                .font(.system(size: 10, weight: .medium, design: .rounded))
-                .foregroundStyle(ForgePalette.muted)
+            if !preset.capabilities.thinkingOptions.isEmpty
+                || !preset.capabilities.promptOptimizationModes.isEmpty {
+                Label(speedSummary, systemImage: "speedometer")
+                    .font(.system(size: 10, weight: .medium, design: .rounded))
+                    .foregroundStyle(ForgePalette.muted)
+            }
         }
     }
 
@@ -359,7 +464,7 @@ struct CreateView: View {
                 ScrollView(.horizontal) {
                     HStack(spacing: 9) {
                         ForEach(Array(model.draft.referenceImages.enumerated()), id: \.element.id) { index, reference in
-                            referenceImageTile(reference, index: index)
+                            referenceImageTile(reference, index: index, capability: capability)
                         }
                         if model.draft.referenceImages.count < capability.maximumCount {
                             Button {
@@ -404,6 +509,12 @@ struct CreateView: View {
                 Label("Use the pencil on a reference to mark exact edit regions.", systemImage: "pencil.tip.crop.circle")
                     .font(.system(size: 9, weight: .medium, design: .rounded))
                     .foregroundStyle(ForgePalette.muted)
+
+                if let promptReferenceHint = capability.promptReferenceHint {
+                    Label(promptReferenceHint, systemImage: "text.bubble.fill")
+                        .font(.system(size: 9, weight: .medium, design: .rounded))
+                        .foregroundStyle(ForgePalette.electricBlue)
+                }
             }
 
             if showsReferenceURLField {
@@ -445,8 +556,13 @@ struct CreateView: View {
         }
     }
 
-    private func referenceImageTile(_ reference: ReferenceImage, index: Int) -> some View {
-        ZStack {
+    private func referenceImageTile(
+        _ reference: ReferenceImage,
+        index: Int,
+        capability: ReferenceImageCapability
+    ) -> some View {
+        let displayIndex = index + capability.displayIndexOffset
+        return ZStack {
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .fill(Color.black.opacity(0.25))
             if reference.source == .localFile {
@@ -469,7 +585,7 @@ struct CreateView: View {
                 .stroke(index == 0 ? ForgePalette.ember.opacity(0.7) : ForgePalette.line, lineWidth: 1)
         )
         .overlay(alignment: .topLeading) {
-            Text("\(index + 1)")
+            Text("\(displayIndex)")
                 .font(.system(size: 8, weight: .heavy, design: .monospaced))
                 .foregroundStyle(.white)
                 .frame(width: 18, height: 18)
@@ -777,6 +893,31 @@ struct CreateView: View {
             && model.draft.referenceImages[0].canBeTransparentPNGReference
     }
 
+    private func selectedOutputCount(for preset: ImageModelPreset) -> Int {
+        if preset.capabilities.imageCountOptions.contains(model.draft.imageCount) {
+            return model.draft.imageCount
+        }
+        return preset.capabilities.defaultImageCount ?? preset.outputCount
+    }
+
+    private func resolutionDetail(_ preset: ImageModelPreset) -> String {
+        preset.capabilities.resolutionOptions.first { $0.value == model.draft.resolution }?.detail ?? ""
+    }
+
+    private func qualityDetail(_ preset: ImageModelPreset) -> String {
+        preset.capabilities.qualityOptions.first { $0.value == model.draft.quality }?.detail ?? ""
+    }
+
+    private func pricingSummary(_ preset: ImageModelPreset) -> String? {
+        guard let tier = preset.capabilities.price(
+            resolution: model.draft.resolution,
+            quality: model.draft.quality
+        ) else { return nil }
+        let count = selectedOutputCount(for: preset)
+        let total = String(format: "$%.2f", Double(tier.centsPerImage * count) / 100)
+        return "\(tier.priceLabel) per image · \(total) total for \(count) image\(count == 1 ? "" : "s")"
+    }
+
     private func outputFormatDetail(_ preset: ImageModelPreset) -> String {
         preset.capabilities.outputFormats.first { $0.value == model.draft.outputFormat }?.detail ?? ""
     }
@@ -795,8 +936,14 @@ struct CreateView: View {
 
     private func referenceCostSummary(_ capability: ReferenceImageCapability) -> String {
         let count = model.draft.referenceImages.count
-        if count == 1 { return "First reference has no extra input fee" }
-        return "\(count) references · \(count - 1) additional at \(capability.additionalImagePrice)"
+        switch capability.billing {
+        case .firstIncluded(let additional):
+            if count == 1 { return "First reference has no extra input fee" }
+            return "\(count) references · \(count - 1) additional at \(additional)"
+        case .each(let price):
+            let label = count == 1 ? "reference" : "references"
+            return "\(count) \(label) · \(price) each input"
+        }
     }
 
     private var speedSummary: String {
@@ -861,6 +1008,20 @@ struct CreateView: View {
             .frame(width: 30, height: 30)
     }
 
+    private func aspectRatioIcon(_ value: String) -> some View {
+        let components = value.split(separator: ":")
+        let width = components.first.flatMap { Double(String($0)) } ?? 1
+        let height = components.dropFirst().first.flatMap { Double(String($0)) } ?? 1
+        let ratio = width / max(height, 0.01)
+        let size = ratio >= 1
+            ? CGSize(width: 28, height: max(10, 28 / ratio))
+            : CGSize(width: max(10, 28 * ratio), height: 28)
+        return RoundedRectangle(cornerRadius: 3, style: .continuous)
+            .stroke(ForgePalette.violet, lineWidth: 1.5)
+            .frame(width: size.width, height: size.height)
+            .frame(width: 30, height: 30)
+    }
+
     @ViewBuilder
     private func canvasIcon(for preset: CanvasPreset) -> some View {
         let size: CGSize = switch preset {
@@ -886,12 +1047,21 @@ struct CreateView: View {
 private struct PromptEditorView: View {
     @ObservedObject var input: PromptInputModel
     let recommendedWordLimit: Int?
+    let maximumCharacters: Int?
+    let placeholder: String
 
     @FocusState private var isFocused: Bool
 
     var body: some View {
         let wordCount = input.text.split(whereSeparator: { $0.isWhitespace }).count
-        let detail = recommendedWordLimit.map { "\(wordCount) / \($0) words" } ?? "⌘ ↩ to generate"
+        let characterCount = input.text.count
+        let detail: String = if let maximumCharacters {
+            "\(characterCount) / \(maximumCharacters) characters"
+        } else if let recommendedWordLimit {
+            "\(wordCount) / \(recommendedWordLimit) words"
+        } else {
+            "⌘ ↩ to generate"
+        }
 
         VStack(alignment: .leading, spacing: 8) {
             ForgeFieldLabel(title: "Prompt", detail: detail)
@@ -910,7 +1080,7 @@ private struct PromptEditorView: View {
                 .focused($isFocused)
                 .overlay(alignment: .topLeading) {
                     if input.text.isEmpty {
-                        Text("Describe the scene, composition, light, texture, and mood…")
+                        Text(placeholder)
                             .font(.system(size: 14, design: .rounded))
                             .foregroundStyle(ForgePalette.muted.opacity(0.62))
                             .padding(.horizontal, 15)
@@ -918,7 +1088,11 @@ private struct PromptEditorView: View {
                             .allowsHitTesting(false)
                     }
                 }
-            if let recommendedWordLimit, wordCount >= recommendedWordLimit {
+            if let maximumCharacters, characterCount >= maximumCharacters {
+                Label("Maximum prompt length reached.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(ForgePalette.gold)
+            } else if let recommendedWordLimit, wordCount >= recommendedWordLimit {
                 Label(
                     "The provider recommends fewer than \(recommendedWordLimit) English words.",
                     systemImage: "exclamationmark.triangle.fill"
@@ -927,6 +1101,14 @@ private struct PromptEditorView: View {
                 .foregroundStyle(ForgePalette.gold)
             }
         }
+        .onAppear { enforceCharacterLimit() }
+        .onChange(of: input.text) { _, _ in enforceCharacterLimit() }
+        .onChange(of: maximumCharacters) { _, _ in enforceCharacterLimit() }
+    }
+
+    private func enforceCharacterLimit() {
+        guard let maximumCharacters, input.text.count > maximumCharacters else { return }
+        input.text = String(input.text.prefix(maximumCharacters))
     }
 }
 

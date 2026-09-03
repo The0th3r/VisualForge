@@ -73,11 +73,21 @@ final class VisualForgeModel: ObservableObject {
     }
 
     func selectPreset(_ id: String) {
+        let previousReferenceCount = draft.referenceImages.count
         draft.selectPreset(id)
+        if draft.referenceImages.count < previousReferenceCount,
+           let preset = draft.selectedPreset,
+           let maximum = preset.capabilities.referenceImages?.maximumCount {
+            showNotice(.init(
+                kind: .info,
+                message: "\(preset.displayName) keeps the first \(maximum) reference images."
+            ))
+        }
     }
 
     func addReferenceFiles(_ urls: [URL]) {
         guard let capability = draft.selectedPreset?.capabilities.referenceImages else { return }
+        let previousCount = draft.referenceImages.count
         let existing = Set(draft.referenceImages.map(\.value))
         let valid = urls.filter {
             ReferenceImage.supportedExtensions.contains($0.pathExtension.lowercased()) && !existing.contains($0.path)
@@ -90,12 +100,14 @@ final class VisualForgeModel: ObservableObject {
                 message: "Added supported, non-duplicate images up to the \(capability.maximumCount)-image limit."
             ))
         }
+        normalizeReferenceRoute(previousCount: previousCount)
         normalizeTransparentBackground()
     }
 
     func addReferenceURL(_ input: String) {
         guard let capability = draft.selectedPreset?.capabilities.referenceImages else { return }
         do {
+            let previousCount = draft.referenceImages.count
             let url = try ReferenceImage.validatedRemoteURL(input)
             guard !draft.referenceImages.contains(where: { $0.value == url.absoluteString }) else {
                 showNotice(.init(kind: .info, message: "That reference URL is already in the stack."))
@@ -105,6 +117,7 @@ final class VisualForgeModel: ObservableObject {
                 throw ForgeError.tooManyReferenceImages(maximum: capability.maximumCount)
             }
             draft.referenceImages.append(ReferenceImage(remoteURL: url))
+            normalizeReferenceRoute(previousCount: previousCount)
             normalizeTransparentBackground()
         } catch {
             showNotice(.init(kind: .error, message: error.localizedDescription))
@@ -112,7 +125,9 @@ final class VisualForgeModel: ObservableObject {
     }
 
     func removeReferenceImage(_ id: UUID) {
+        let previousCount = draft.referenceImages.count
         draft.referenceImages.removeAll { $0.id == id }
+        normalizeReferenceRoute(previousCount: previousCount)
         normalizeTransparentBackground()
     }
 
@@ -245,8 +260,23 @@ final class VisualForgeModel: ObservableObject {
         let managedKeys: Set<String>
         if let preset = ImageModelCatalog.preset(id: record.model) {
             restored.selectPreset(preset.id)
-            restored.referenceImages = record.referenceImages ?? []
+            if preset.capabilities.referenceImages != nil {
+                restored.referenceImages = record.referenceImages ?? []
+                restored.resetAspectRatioForCurrentRoute()
+            }
             managedKeys = preset.capabilities.managedParameterKeys
+            if case .number(let value) = record.parameters["num_images"] {
+                restored.imageCount = Int(value)
+            }
+            if case .string(let value) = record.parameters["aspect_ratio"] {
+                restored.aspectRatio = value
+            }
+            if case .string(let value) = record.parameters["resolution"] {
+                restored.resolution = value
+            }
+            if case .string(let value) = record.parameters["quality"] {
+                restored.quality = value
+            }
             if case .string(let value) = record.parameters["size"] {
                 restored.size = value
             }
@@ -429,6 +459,14 @@ final class VisualForgeModel: ObservableObject {
         if draft.background == "transparent",
            (draft.referenceImages.count != 1 || !draft.referenceImages[0].canBeTransparentPNGReference) {
             draft.background = "opaque"
+        }
+    }
+
+    private func normalizeReferenceRoute(previousCount: Int) {
+        let crossedRouteBoundary = (previousCount == 0) != draft.referenceImages.isEmpty
+        let hasValidAspectRatio = draft.routedAspectRatioOptions.contains { $0.value == draft.aspectRatio }
+        if crossedRouteBoundary || !hasValidAspectRatio {
+            draft.resetAspectRatioForCurrentRoute()
         }
     }
 

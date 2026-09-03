@@ -34,8 +34,9 @@ actor AtlasCloudClient {
         for (key, value) in generation.parameters {
             payload[key] = value.foundationValue
         }
-        if !generation.referenceImages.isEmpty {
-            payload["images"] = try generation.referenceImages.map { try $0.apiValue() }
+        if !generation.referenceImages.isEmpty,
+           let parameter = generation.referenceImageParameter {
+            payload[parameter] = try generation.referenceImages.map { try $0.apiValue() }
         }
         return payload
     }

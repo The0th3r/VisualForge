@@ -25,18 +25,49 @@ struct ImageSizeOption: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
+enum ReferenceImageBilling: Equatable, Sendable {
+    case firstIncluded(additional: String)
+    case each(String)
+}
+
 struct ReferenceImageCapability: Equatable, Sendable {
     let editModelID: String
+    let editSummary: String
+    let payloadParameter: String
     let minimumCount: Int
     let maximumCount: Int
     let supportedFormats: String
-    let additionalImagePrice: String
+    let billing: ReferenceImageBilling
+    let promptReferenceHint: String?
+    let displayIndexOffset: Int
+    let aspectRatioOptions: [PresetChoice]?
+    let defaultAspectRatio: String?
     let backgroundOptions: [PresetChoice]
-    let defaultBackground: String
+    let defaultBackground: String?
+}
+
+struct ImagePricingTier: Equatable, Hashable, Sendable {
+    let resolution: String
+    let quality: String
+    let centsPerImage: Int
+
+    var priceLabel: String {
+        String(format: "$%.2f", Double(centsPerImage) / 100)
+    }
 }
 
 struct ImageModelCapabilities: Equatable, Sendable {
     let promptRecommendedWordLimit: Int?
+    let promptMaximumCharacters: Int?
+    let imageCountOptions: [Int]
+    let defaultImageCount: Int?
+    let aspectRatioOptions: [PresetChoice]
+    let defaultAspectRatio: String?
+    let resolutionOptions: [PresetChoice]
+    let defaultResolution: String?
+    let qualityOptions: [PresetChoice]
+    let defaultQuality: String?
+    let pricingTiers: [ImagePricingTier]
     let sizeOptions: [ImageSizeOption]
     let defaultSize: String?
     let outputFormats: [PresetChoice]
@@ -52,6 +83,10 @@ struct ImageModelCapabilities: Equatable, Sendable {
 
     var managedParameterKeys: Set<String> {
         var keys: Set<String> = []
+        if !imageCountOptions.isEmpty { keys.insert("num_images") }
+        if !aspectRatioOptions.isEmpty { keys.insert("aspect_ratio") }
+        if !resolutionOptions.isEmpty { keys.insert("resolution") }
+        if !qualityOptions.isEmpty { keys.insert("quality") }
         if !sizeOptions.isEmpty { keys.insert("size") }
         if !outputFormats.isEmpty { keys.insert("output_format") }
         if !thinkingOptions.isEmpty { keys.insert("thinking") }
@@ -59,11 +94,17 @@ struct ImageModelCapabilities: Equatable, Sendable {
         if supportsBase64Output { keys.insert("enable_base64_output") }
         if supportsNegativePrompt { keys.insert("negative_prompt") }
         if supportsSeed { keys.insert("seed") }
-        if referenceImages != nil {
-            keys.insert("images")
-            keys.insert("background")
+        if let referenceImages {
+            keys.insert(referenceImages.payloadParameter)
+            if referenceImages.defaultBackground != nil {
+                keys.insert("background")
+            }
         }
         return keys
+    }
+
+    func price(resolution: String, quality: String) -> ImagePricingTier? {
+        pricingTiers.first { $0.resolution == resolution && $0.quality == quality }
     }
 }
 
@@ -84,6 +125,17 @@ struct ImageModelPreset: Identifiable, Equatable, Sendable {
         id == modelID || capabilities.referenceImages?.editModelID == modelID
     }
 
+    var resolutionSummary: String {
+        if !capabilities.resolutionOptions.isEmpty {
+            return capabilities.resolutionOptions.map(\.title).joined(separator: " / ")
+        }
+        let tiers = capabilities.sizeOptions.reduce(into: [String]()) { result, option in
+            let label = option.billingTier.replacingOccurrences(of: " tier", with: "")
+            if !result.contains(label) { result.append(label) }
+        }
+        return tiers.sorted().joined(separator: " / ")
+    }
+
     static let seedreamV5Pro = ImageModelPreset(
         id: "bytedance/seedream-v5.0-pro/text-to-image",
         displayName: "Seedream v5.0 Pro",
@@ -92,6 +144,16 @@ struct ImageModelPreset: Identifiable, Equatable, Sendable {
         outputCount: 1,
         capabilities: ImageModelCapabilities(
             promptRecommendedWordLimit: 600,
+            promptMaximumCharacters: nil,
+            imageCountOptions: [],
+            defaultImageCount: nil,
+            aspectRatioOptions: [],
+            defaultAspectRatio: nil,
+            resolutionOptions: [],
+            defaultResolution: nil,
+            qualityOptions: [],
+            defaultQuality: nil,
+            pricingTiers: [],
             sizeOptions: [
                 .init(width: 2048, height: 2048),
                 .init(width: 2304, height: 1728),
@@ -128,10 +190,16 @@ struct ImageModelPreset: Identifiable, Equatable, Sendable {
             supportsSeed: false,
             referenceImages: ReferenceImageCapability(
                 editModelID: "bytedance/seedream-v5.0-pro/edit",
+                editSummary: "Edit up to 10 references with precise natural-language instructions, deep thinking, and optional marked regions.",
+                payloadParameter: "images",
                 minimumCount: 1,
                 maximumCount: 10,
                 supportedFormats: "JPEG, PNG, WEBP, BMP, TIFF, GIF, HEIC, HEIF",
-                additionalImagePrice: "$0.003 each",
+                billing: .firstIncluded(additional: "$0.003 each"),
+                promptReferenceHint: nil,
+                displayIndexOffset: 1,
+                aspectRatioOptions: nil,
+                defaultAspectRatio: nil,
                 backgroundOptions: [
                     .init(value: "opaque", title: "Opaque", detail: "Standard image"),
                     .init(value: "transparent", title: "Transparent", detail: "PNG with alpha")
@@ -140,11 +208,87 @@ struct ImageModelPreset: Identifiable, Equatable, Sendable {
             )
         )
     )
+
+    private static let grokAspectRatios: [PresetChoice] = [
+        .init(value: "1:1", title: "1:1", detail: "Square"),
+        .init(value: "3:4", title: "3:4", detail: "Portrait"),
+        .init(value: "4:3", title: "4:3", detail: "Landscape"),
+        .init(value: "9:16", title: "9:16", detail: "Portrait"),
+        .init(value: "16:9", title: "16:9", detail: "Landscape"),
+        .init(value: "2:3", title: "2:3", detail: "Portrait"),
+        .init(value: "3:2", title: "3:2", detail: "Landscape"),
+        .init(value: "9:19.5", title: "9:19.5", detail: "Tall mobile"),
+        .init(value: "19.5:9", title: "19.5:9", detail: "Wide mobile"),
+        .init(value: "9:20", title: "9:20", detail: "Tall mobile"),
+        .init(value: "20:9", title: "20:9", detail: "Wide mobile"),
+        .init(value: "1:2", title: "1:2", detail: "Tall portrait"),
+        .init(value: "2:1", title: "2:1", detail: "Wide landscape")
+    ]
+
+    static let grokImagineImage2 = ImageModelPreset(
+        id: "xai/grok-imagine-image-2.0/text-to-image",
+        displayName: "Grok Imagine Image 2.0",
+        maker: "xAI",
+        summary: "Polished text-to-image generation with selectable output count, 13 documented aspect ratios, 1K or 2K resolution, and low or medium quality.",
+        outputCount: 1,
+        capabilities: ImageModelCapabilities(
+            promptRecommendedWordLimit: nil,
+            promptMaximumCharacters: 8_000,
+            imageCountOptions: [1, 2, 3, 4],
+            defaultImageCount: 1,
+            aspectRatioOptions: grokAspectRatios,
+            defaultAspectRatio: "1:1",
+            resolutionOptions: [
+                .init(value: "1k", title: "1K", detail: "1024 × 1024 at 1:1"),
+                .init(value: "2k", title: "2K", detail: "2048 × 2048 at 1:1")
+            ],
+            defaultResolution: "1k",
+            qualityOptions: [
+                .init(value: "low", title: "Low", detail: "~10s at 1K · roughly 8× faster"),
+                .init(value: "medium", title: "Medium", detail: "Best output · ~84s at 1K")
+            ],
+            defaultQuality: "medium",
+            pricingTiers: [
+                .init(resolution: "1k", quality: "low", centsPerImage: 4),
+                .init(resolution: "2k", quality: "low", centsPerImage: 6),
+                .init(resolution: "1k", quality: "medium", centsPerImage: 6),
+                .init(resolution: "2k", quality: "medium", centsPerImage: 8)
+            ],
+            sizeOptions: [],
+            defaultSize: nil,
+            outputFormats: [],
+            defaultOutputFormat: nil,
+            thinkingOptions: [],
+            defaultThinking: nil,
+            promptOptimizationModes: [],
+            defaultPromptOptimizationMode: nil,
+            supportsBase64Output: true,
+            supportsNegativePrompt: false,
+            supportsSeed: false,
+            referenceImages: ReferenceImageCapability(
+                editModelID: "xai/grok-imagine-image-2.0/edit",
+                editSummary: "Edit up to three reference images with natural-language instructions at 1K or 2K resolution and low or medium quality.",
+                payloadParameter: "image_urls",
+                minimumCount: 1,
+                maximumCount: 3,
+                supportedFormats: "public URLs or local JPEG, PNG, WEBP, BMP, TIFF, GIF, HEIC, HEIF",
+                billing: .each("$0.01"),
+                promptReferenceHint: "For multiple inputs, cite the numbered images as <IMAGE_0>, <IMAGE_1>, and <IMAGE_2>.",
+                displayIndexOffset: 0,
+                aspectRatioOptions: [
+                    .init(value: "auto", title: "Auto", detail: "Follow the first input")
+                ] + grokAspectRatios,
+                defaultAspectRatio: "auto",
+                backgroundOptions: [],
+                defaultBackground: nil
+            )
+        )
+    )
 }
 
 enum ImageModelCatalog {
     static let customSelectionID = "__custom_model__"
-    static let presets: [ImageModelPreset] = [.seedreamV5Pro]
+    static let presets: [ImageModelPreset] = [.seedreamV5Pro, .grokImagineImage2]
 
     static func preset(id: String) -> ImageModelPreset? {
         presets.first { $0.matches(modelID: id) }

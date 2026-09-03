@@ -72,6 +72,10 @@ struct GenerationDraft: Equatable {
     var canvas: CanvasPreset = .modelDefault
     var usesSeed = false
     var seed = String(Int.random(in: 1...999_999_999))
+    var imageCount = ImageModelPreset.seedreamV5Pro.capabilities.defaultImageCount ?? 1
+    var aspectRatio = ImageModelPreset.seedreamV5Pro.capabilities.defaultAspectRatio ?? ""
+    var resolution = ImageModelPreset.seedreamV5Pro.capabilities.defaultResolution ?? ""
+    var quality = ImageModelPreset.seedreamV5Pro.capabilities.defaultQuality ?? ""
     var size = ImageModelPreset.seedreamV5Pro.capabilities.defaultSize ?? ""
     var outputFormat = ImageModelPreset.seedreamV5Pro.capabilities.defaultOutputFormat ?? ""
     var thinking = ImageModelPreset.seedreamV5Pro.capabilities.defaultThinking ?? ""
@@ -94,6 +98,28 @@ struct GenerationDraft: Equatable {
         return !referenceImages.isEmpty && routedModelID == editModelID
     }
 
+    var routedAspectRatioOptions: [PresetChoice] {
+        guard let preset = selectedPreset else { return [] }
+        if isEditing, let editOptions = preset.capabilities.referenceImages?.aspectRatioOptions {
+            return editOptions
+        }
+        return preset.capabilities.aspectRatioOptions
+    }
+
+    var routedDefaultAspectRatio: String? {
+        guard let preset = selectedPreset else { return nil }
+        if isEditing, let editDefault = preset.capabilities.referenceImages?.defaultAspectRatio {
+            return editDefault
+        }
+        return preset.capabilities.defaultAspectRatio
+    }
+
+    mutating func resetAspectRatioForCurrentRoute() {
+        if let routedDefaultAspectRatio {
+            aspectRatio = routedDefaultAspectRatio
+        }
+    }
+
     mutating func selectPreset(_ id: String) {
         guard let preset = ImageModelCatalog.preset(id: id) else {
             selectedPresetID = id
@@ -101,12 +127,26 @@ struct GenerationDraft: Equatable {
         }
         selectedPresetID = preset.id
         model = preset.id
+        imageCount = preset.capabilities.defaultImageCount ?? 1
+        aspectRatio = preset.capabilities.defaultAspectRatio ?? ""
+        resolution = preset.capabilities.defaultResolution ?? ""
+        quality = preset.capabilities.defaultQuality ?? ""
         size = preset.capabilities.defaultSize ?? ""
         outputFormat = preset.capabilities.defaultOutputFormat ?? ""
         thinking = preset.capabilities.defaultThinking ?? ""
         promptOptimizationMode = preset.capabilities.defaultPromptOptimizationMode ?? ""
         enableBase64Output = false
         background = preset.capabilities.referenceImages?.defaultBackground ?? "opaque"
+        if let referenceCapability = preset.capabilities.referenceImages {
+            if referenceImages.count > referenceCapability.maximumCount {
+                referenceImages = Array(referenceImages.prefix(referenceCapability.maximumCount))
+            }
+            if !referenceImages.isEmpty {
+                resetAspectRatioForCurrentRoute()
+            }
+        } else {
+            referenceImages.removeAll()
+        }
     }
 
     func request() throws -> GenerationRequest {
@@ -114,6 +154,10 @@ struct GenerationDraft: Equatable {
         let cleanModel = routedModelID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanPrompt.isEmpty else { throw ForgeError.missingPrompt }
         guard !cleanModel.isEmpty else { throw ForgeError.missingModel }
+        if let maximum = selectedPreset?.capabilities.promptMaximumCharacters,
+           cleanPrompt.count > maximum {
+            throw ForgeError.promptTooLong(maximum: maximum)
+        }
 
         var parameters = try JSONValue.object(from: advancedJSON)
         var protectedKeys: Set<String> = ["model", "prompt"]
@@ -123,6 +167,30 @@ struct GenerationDraft: Equatable {
         var cleanNegative: String?
         if let preset = selectedPreset {
             let capabilities = preset.capabilities
+            if let defaultImageCount = capabilities.defaultImageCount {
+                let selectedCount = capabilities.imageCountOptions.contains(imageCount)
+                    ? imageCount
+                    : defaultImageCount
+                parameters["num_images"] = .number(Double(selectedCount))
+            }
+            if let defaultAspectRatio = routedDefaultAspectRatio {
+                let selectedRatio = routedAspectRatioOptions.contains { $0.value == aspectRatio }
+                    ? aspectRatio
+                    : defaultAspectRatio
+                parameters["aspect_ratio"] = .string(selectedRatio)
+            }
+            if let defaultResolution = capabilities.defaultResolution {
+                let selectedResolution = capabilities.resolutionOptions.contains { $0.value == resolution }
+                    ? resolution
+                    : defaultResolution
+                parameters["resolution"] = .string(selectedResolution)
+            }
+            if let defaultQuality = capabilities.defaultQuality {
+                let selectedQuality = capabilities.qualityOptions.contains { $0.value == quality }
+                    ? quality
+                    : defaultQuality
+                parameters["quality"] = .string(selectedQuality)
+            }
             if let defaultSize = capabilities.defaultSize {
                 let selectedSize = capabilities.sizeOptions.contains { $0.apiValue == size } ? size : defaultSize
                 parameters["size"] = .string(selectedSize)
@@ -152,16 +220,18 @@ struct GenerationDraft: Equatable {
                 guard referenceImages.count <= imageCapability.maximumCount else {
                     throw ForgeError.tooManyReferenceImages(maximum: imageCapability.maximumCount)
                 }
-                let selectedBackground = imageCapability.backgroundOptions.contains { $0.value == background }
-                    ? background
-                    : imageCapability.defaultBackground
-                if selectedBackground == "transparent" {
-                    guard outputFormat == "png" else { throw ForgeError.transparentBackgroundRequiresPNGOutput }
-                    guard referenceImages.count == 1, referenceImages[0].canBeTransparentPNGReference else {
-                        throw ForgeError.transparentBackgroundRequiresSinglePNG
+                if let defaultBackground = imageCapability.defaultBackground {
+                    let selectedBackground = imageCapability.backgroundOptions.contains { $0.value == background }
+                        ? background
+                        : defaultBackground
+                    if selectedBackground == "transparent" {
+                        guard outputFormat == "png" else { throw ForgeError.transparentBackgroundRequiresPNGOutput }
+                        guard referenceImages.count == 1, referenceImages[0].canBeTransparentPNGReference else {
+                            throw ForgeError.transparentBackgroundRequiresSinglePNG
+                        }
                     }
+                    parameters["background"] = .string(selectedBackground)
                 }
-                parameters["background"] = .string(selectedBackground)
             }
             if capabilities.supportsNegativePrompt {
                 let negative = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -199,7 +269,8 @@ struct GenerationDraft: Equatable {
             prompt: cleanPrompt,
             negativePrompt: cleanNegative,
             parameters: parameters,
-            referenceImages: selectedPreset == nil ? [] : referenceImages
+            referenceImages: selectedPreset?.capabilities.referenceImages == nil ? [] : referenceImages,
+            referenceImageParameter: selectedPreset?.capabilities.referenceImages?.payloadParameter
         )
     }
 }
@@ -210,6 +281,7 @@ struct GenerationRequest: Sendable {
     let negativePrompt: String?
     let parameters: [String: JSONValue]
     let referenceImages: [ReferenceImage]
+    let referenceImageParameter: String?
 
     var preferredOutputFileExtension: String? {
         guard case .string(let value) = parameters["output_format"] else { return nil }
@@ -303,6 +375,7 @@ struct DownloadedOutput: Sendable {
 
 enum ForgeError: LocalizedError, Equatable {
     case missingPrompt
+    case promptTooLong(maximum: Int)
     case missingModel
     case missingAPIKey
     case invalidSeed
@@ -330,6 +403,7 @@ enum ForgeError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .missingPrompt: "Write a prompt before starting the forge."
+        case .promptTooLong(let maximum): "This model accepts prompts up to \(maximum) characters."
         case .missingModel: "Enter an Atlas Cloud model ID."
         case .missingAPIKey: "Add your Atlas Cloud API key in Connections."
         case .invalidSeed: "The seed must be a whole number."

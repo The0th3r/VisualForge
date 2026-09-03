@@ -55,10 +55,12 @@ codesign --force --sign - "$APP_PATH" >/dev/null
 codesign --verify --deep --strict "$APP_PATH"
 ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "$STAGE_ROOT/Visual Forge-macOS.zip"
 
+# The project may live in a File Provider-managed Documents folder. That service
+# can immediately reattach FinderInfo to the convenience app copy, causing a
+# strict verification race even though the staged source was verified above.
+# Keep the staged bundle and its ZIP as the verified release artifacts; the
+# installed copy is cleaned and verified after it leaves the managed folder.
 ditto "$APP_PATH" "$FINAL_APP"
-xattr -cr "$FINAL_APP"
-codesign --force --sign - "$FINAL_APP" >/dev/null
-codesign --verify --deep --strict "$FINAL_APP"
 cp "$STAGE_ROOT/Visual Forge-macOS.zip" "$FINAL_ZIP"
 
 echo "$FINAL_APP"
