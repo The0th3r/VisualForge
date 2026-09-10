@@ -304,12 +304,9 @@ final class VisualForgeModel: ObservableObject {
                     $0.dimensions?.width == Int(width) && $0.dimensions?.height == Int(height)
                 } ?? .modelDefault
             }
-            if case .number(let seed) = record.parameters["seed"] {
-                restored.usesSeed = true
-                restored.seed = String(Int(seed))
-            }
             managedKeys = ["negative_prompt", "width", "height", "seed"]
         }
+        restored.restoreSeed(from: record)
         let customParameters = record.parameters.filter { !managedKeys.contains($0.key) }
         if let data = try? JSONEncoder().encode(JSONValue.object(customParameters)),
            let json = String(data: data, encoding: .utf8) {
@@ -399,8 +396,12 @@ final class VisualForgeModel: ObservableObject {
                     updateRecord(recordID) { $0.remoteStatus = providerStatus }
                     let nanoseconds = UInt64(max(configuration.pollingInterval, 0.5) * 1_000_000_000)
                     try await Task.sleep(nanoseconds: nanoseconds)
-                case .completed(let resultOutputs):
+                case .completed(let resultOutputs, let seed, let outputSeeds):
                     outputs = resultOutputs
+                    updateRecord(recordID) {
+                        $0.reportedSeed = seed
+                        $0.outputSeeds = outputSeeds.isEmpty ? nil : outputSeeds
+                    }
                 case .failed(let message):
                     throw ForgeError.predictionFailed(message)
                 }

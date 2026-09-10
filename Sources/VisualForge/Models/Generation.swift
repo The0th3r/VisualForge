@@ -64,14 +64,53 @@ enum CanvasPreset: String, CaseIterable, Identifiable {
     }
 }
 
+enum SeedMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case providerDefault
+    case random
+    case fixed
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .providerDefault: "Model default"
+        case .random: "Random"
+        case .fixed: "Fixed"
+        }
+    }
+}
+
+enum GenerationSeed {
+    // JSONValue represents numbers as Double. Reject values that lose integer precision.
+    static let maximum = 9_007_199_254_740_991
+
+    static func random() -> Int { Int.random(in: 0...2_147_483_647) }
+
+    static func parse(_ text: String) -> Int? {
+        guard let value = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              (0...maximum).contains(value) else { return nil }
+        return value
+    }
+
+    static func value(from json: JSONValue?) -> Int? {
+        switch json {
+        case .number(let value):
+            guard value.isFinite, value >= 0, value <= Double(maximum),
+                  let integer = Int(exactly: value) else { return nil }
+            return integer
+        case .string(let value): return parse(value)
+        default: return nil
+        }
+    }
+}
+
 struct GenerationDraft: Equatable {
     var prompt = ""
     var negativePrompt = ""
     var model = ImageModelPreset.seedreamV5Pro.id
     var selectedPresetID = ImageModelPreset.seedreamV5Pro.id
     var canvas: CanvasPreset = .modelDefault
-    var usesSeed = false
-    var seed = String(Int.random(in: 1...999_999_999))
+    var seedMode: SeedMode = .providerDefault
+    var seed = String(GenerationSeed.random())
     var imageCount = ImageModelPreset.seedreamV5Pro.capabilities.defaultImageCount ?? 1
     var aspectRatio = ImageModelPreset.seedreamV5Pro.capabilities.defaultAspectRatio ?? ""
     var resolution = ImageModelPreset.seedreamV5Pro.capabilities.defaultResolution ?? ""
@@ -91,6 +130,27 @@ struct GenerationDraft: Equatable {
 
     var routedModelID: String {
         selectedPreset?.modelID(referenceCount: referenceImages.count) ?? model
+    }
+
+    var supportsSeedControl: Bool {
+        let knownPreset = selectedPreset ?? ImageModelCatalog.preset(
+            id: routedModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        return knownPreset?.capabilities.supportsSeed ?? true
+    }
+
+    var seedValidationMessage: String? {
+        guard supportsSeedControl, seedMode == .fixed,
+              GenerationSeed.parse(seed) == nil else { return nil }
+        return ForgeError.invalidSeed.localizedDescription
+    }
+
+    mutating func restoreSeed(from record: GenerationRecord) {
+        seedMode = .providerDefault
+        if supportsSeedControl, let value = record.reusableSeed {
+            seedMode = .fixed
+            seed = String(value)
+        }
     }
 
     var isEditing: Bool {
@@ -127,6 +187,7 @@ struct GenerationDraft: Equatable {
         }
         selectedPresetID = preset.id
         model = preset.id
+        seedMode = preset.capabilities.supportsSeed ? .random : .providerDefault
         imageCount = preset.capabilities.defaultImageCount ?? 1
         aspectRatio = preset.capabilities.defaultAspectRatio ?? ""
         resolution = preset.capabilities.defaultResolution ?? ""
@@ -149,7 +210,7 @@ struct GenerationDraft: Equatable {
         }
     }
 
-    func request() throws -> GenerationRequest {
+    func request(randomSeed: () -> Int = GenerationSeed.random) throws -> GenerationRequest {
         let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanModel = routedModelID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanPrompt.isEmpty else { throw ForgeError.missingPrompt }
@@ -160,7 +221,7 @@ struct GenerationDraft: Equatable {
         }
 
         var parameters = try JSONValue.object(from: advancedJSON)
-        var protectedKeys: Set<String> = ["model", "prompt"]
+        var protectedKeys: Set<String> = ["model", "prompt", "seed"]
         protectedKeys.formUnion(selectedPreset?.capabilities.managedParameterKeys ?? [])
         parameters = parameters.filter { !protectedKeys.contains($0.key) }
 
@@ -240,12 +301,6 @@ struct GenerationDraft: Equatable {
                     parameters["negative_prompt"] = .string(cleanNegative)
                 }
             }
-            if capabilities.supportsSeed, usesSeed {
-                guard let numericSeed = Int(seed.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                    throw ForgeError.invalidSeed
-                }
-                parameters["seed"] = .number(Double(numericSeed))
-            }
         } else {
             let negative = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
             cleanNegative = negative.isEmpty ? nil : negative
@@ -256,12 +311,19 @@ struct GenerationDraft: Equatable {
                 parameters["width"] = .number(Double(dimensions.width))
                 parameters["height"] = .number(Double(dimensions.height))
             }
-            if usesSeed {
-                guard let numericSeed = Int(seed.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                    throw ForgeError.invalidSeed
-                }
-                parameters["seed"] = .number(Double(numericSeed))
-            }
+        }
+
+        let effectiveSeedMode = supportsSeedControl ? seedMode : .providerDefault
+        switch effectiveSeedMode {
+        case .providerDefault: break
+        case .random:
+            // Resolve once per submission and keep that exact number in the saved recipe.
+            let value = randomSeed()
+            guard (0...GenerationSeed.maximum).contains(value) else { throw ForgeError.invalidSeed }
+            parameters["seed"] = .number(Double(value))
+        case .fixed:
+            guard let value = GenerationSeed.parse(seed) else { throw ForgeError.invalidSeed }
+            parameters["seed"] = .number(Double(value))
         }
 
         return GenerationRequest(
@@ -270,7 +332,8 @@ struct GenerationDraft: Equatable {
             negativePrompt: cleanNegative,
             parameters: parameters,
             referenceImages: selectedPreset?.capabilities.referenceImages == nil ? [] : referenceImages,
-            referenceImageParameter: selectedPreset?.capabilities.referenceImages?.payloadParameter
+            referenceImageParameter: selectedPreset?.capabilities.referenceImages?.payloadParameter,
+            seedMode: effectiveSeedMode
         )
     }
 }
@@ -282,6 +345,7 @@ struct GenerationRequest: Sendable {
     let parameters: [String: JSONValue]
     let referenceImages: [ReferenceImage]
     let referenceImageParameter: String?
+    let seedMode: SeedMode
 
     var preferredOutputFileExtension: String? {
         guard case .string(let value) = parameters["output_format"] else { return nil }
@@ -340,6 +404,9 @@ struct GenerationRecord: Identifiable, Codable, Equatable, Sendable {
     let negativePrompt: String?
     let parameters: [String: JSONValue]
     let referenceImages: [ReferenceImage]?
+    let seedMode: SeedMode?
+    var reportedSeed: Int?
+    var outputSeeds: [Int?]?
     var status: GenerationStatus
     var remotePredictionID: String?
     var remoteStatus: String?
@@ -355,16 +422,22 @@ struct GenerationRecord: Identifiable, Codable, Equatable, Sendable {
         negativePrompt = request.negativePrompt
         parameters = request.parameters
         referenceImages = request.referenceImages.isEmpty ? nil : request.referenceImages
+        seedMode = request.seedMode
         status = .queued
         localPaths = []
     }
 
     var primaryPath: String? { localPaths.first }
+
+    var requestedSeed: Int? { GenerationSeed.value(from: parameters["seed"]) }
+
+    // Reusing a recipe targets the first displayed image, including provider-reported seeds.
+    var reusableSeed: Int? { outputSeeds?.first.flatMap { $0 } ?? reportedSeed ?? requestedSeed }
 }
 
 enum PredictionPhase: Sendable, Equatable {
     case processing(String)
-    case completed([String])
+    case completed([String], seed: Int? = nil, outputSeeds: [Int?] = [])
     case failed(String)
 }
 
@@ -406,7 +479,7 @@ enum ForgeError: LocalizedError, Equatable {
         case .promptTooLong(let maximum): "This model accepts prompts up to \(maximum) characters."
         case .missingModel: "Enter an Atlas Cloud model ID."
         case .missingAPIKey: "Add your Atlas Cloud API key in Connections."
-        case .invalidSeed: "The seed must be a whole number."
+        case .invalidSeed: "Enter a whole number from 0 to 9007199254740991, within your model's supported seed range."
         case .invalidReferenceImageURL: "Enter a valid HTTP or HTTPS image URL."
         case .referenceImageUnavailable: "This reference image is no longer in the current draft."
         case .unsupportedReferenceImage(let name): "\(name) is not a supported reference-image format."

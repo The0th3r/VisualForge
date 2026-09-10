@@ -93,7 +93,8 @@ struct ImageModelCapabilities: Equatable, Sendable {
         if !promptOptimizationModes.isEmpty { keys.insert("prompt_optimization_mode") }
         if supportsBase64Output { keys.insert("enable_base64_output") }
         if supportsNegativePrompt { keys.insert("negative_prompt") }
-        if supportsSeed { keys.insert("seed") }
+        // Seed controls own this key even when the model does not accept it.
+        keys.insert("seed")
         if let referenceImages {
             keys.insert(referenceImages.payloadParameter)
             if referenceImages.defaultBackground != nil {

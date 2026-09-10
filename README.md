@@ -15,6 +15,7 @@ The visual system comes directly from the supplied logo: near-black forged metal
 - Non-destructive reference markup with rectangles, circles, freehand strokes, color choices, optional automatic numbering, and select-to-move/resize controls
 - Seedream controls for all documented inputs: 13 sizes, JPEG/PNG, opaque/transparent edit backgrounds, deep thinking, prompt optimization, and URL/Base64 output
 - Generic model ID, optional canvas, negative prompt, seed, and additional JSON for custom endpoints
+- Fixed/random seed controls, copyable request and provider-reported seeds, and fixed-seed recipe reuse
 - Automatic polling, cancellation, timeout, and clear provider errors
 - Local image downloads plus adjacent JSON recipe metadata
 - Searchable generation history and Finder integration
@@ -38,6 +39,14 @@ Atlas Cloud defaults:
 - Default preset: `bytedance/seedream-v5.0-pro/text-to-image`
 
 The Seedream v5.0 Pro preset submits the model's documented defaults explicitly and saves either URL-based or Base64 output as a normal local image. With no references it calls `bytedance/seedream-v5.0-pro/text-to-image`; adding any reference switches the request to `bytedance/seedream-v5.0-pro/edit`. Local references are encoded as Base64 data URLs only for submission, while lightweight file references are kept in recipe metadata. Preset-owned parameters take precedence over duplicate keys in Additional JSON. Switch to **Custom model** to enter another Atlas model ID and use generic controls while a dedicated preset is not yet available.
+
+## Seed controls
+
+For custom models that accept `seed`, choose **Fixed** to enter a seed or **Random** to generate a fresh seed for each request. The dice button chooses a new fixed value. Random seeds use the range 0–2147483647; fixed values must be nonnegative integers within the model's accepted range and JSON's exact integer range (up to 9007199254740991). **Model default** omits the seed parameter. The seed UI takes precedence over `seed` in Additional JSON.
+
+The exact request seed is saved in the library and in JSON metadata beside every output image. Copy it from the preview or the Library's image details. Provider-reported request/per-image seeds are also retained when present. **Reuse recipe** restores the first image's reported seed (or the request seed) in Fixed mode. A batch request seed is labeled separately from per-image seeds; reproducibility depends on the provider, model, and all generation settings.
+
+Atlas Cloud's current Seedream v5.0 Pro and Grok Imagine Image 2.0 schemas do not expose seed control, on either text or edit routes, so these presets show an unavailable explanation. Older images without a recorded or reported seed show **Unavailable**.
 
 ## Build the macOS app
 

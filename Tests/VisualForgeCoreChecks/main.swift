@@ -9,6 +9,9 @@ enum VisualForgeCoreChecks {
         try checkPredictionOutputs()
         try checkProviderFailure()
         try checkAdvancedParameterProtection()
+        try checkSeedRequests()
+        try checkReportedSeeds()
+        try await checkSeedPersistence()
         try checkSeedreamPresetRequest()
         try checkGrokImaginePresetRequest()
         try checkGrokImagineAutoRouting()
@@ -72,7 +75,7 @@ enum VisualForgeCoreChecks {
         draft.prompt = "Editorial photograph with precise display typography"
         draft.negativePrompt = "This capability is not documented for the preset"
         draft.canvas = .cinematic
-        draft.usesSeed = true
+        draft.seedMode = .fixed
         draft.seed = "42"
         draft.size = "2720*1530"
         draft.outputFormat = "png"
@@ -107,6 +110,127 @@ enum VisualForgeCoreChecks {
             try require((1_048_576...4_194_304).contains(pixels), "Seedream pixel bounds")
             try require((1.0 / 16.0...16.0).contains(ratio), "Seedream aspect-ratio bounds")
         }
+    }
+
+    private static func checkSeedRequests() throws {
+        var draft = GenerationDraft()
+        draft.selectPreset(ImageModelCatalog.customSelectionID)
+        draft.model = "custom/seed-capable-model"
+        draft.prompt = "A glass sculpture"
+        draft.advancedJSON = #"{"seed":-1,"guidance_scale":7.5}"#
+        var draws = 0
+        let nextSeed: () -> Int = { draws += 1; return 100 + draws }
+
+        let automatic = try draft.request(randomSeed: nextSeed)
+        try require(automatic.parameters["seed"] == nil, "model default omits seed, including JSON override")
+        try require(draws == 0, "model default never draws a seed")
+        draft.seedMode = .fixed
+        for value in ["0", " 42\n", "9007199254740991"] {
+            draft.seed = value
+            let request = try draft.request(randomSeed: nextSeed)
+            let payload = try AtlasCloudClient.payload(for: request)
+            let encoded = try JSONSerialization.data(withJSONObject: payload)
+            let decoded = try JSONDecoder().decode([String: JSONValue].self, from: encoded)
+            try require(GenerationSeed.value(from: decoded["seed"]) == GenerationSeed.parse(value), "exact fixed seed survives wire encoding")
+            try require(request.parameters["guidance_scale"] == .number(7.5), "unrelated advanced parameter preserved")
+        }
+        try require(draws == 0, "fixed seed never draws a replacement")
+        for invalid in ["", "abc", "1.5", "-1", "9007199254740992", "999999999999999999999999"] {
+            draft.seed = invalid
+            try require(draft.seedValidationMessage != nil, "invalid fixed seed shown inline")
+            do {
+                _ = try draft.request()
+                throw CheckFailure(label: "invalid fixed seed rejected")
+            } catch ForgeError.invalidSeed {}
+        }
+        draft.seedMode = .random
+        let first = try draft.request(randomSeed: nextSeed)
+        let second = try draft.request(randomSeed: nextSeed)
+        try require(first.parameters["seed"] == .number(101), "random seed resolved for first request")
+        try require(second.parameters["seed"] == .number(102), "random seed resolved independently for next request")
+        _ = try AtlasCloudClient.payload(for: first)
+        try require(draws == 2, "serializing or saving a request does not redraw its seed")
+        let record = GenerationRecord(request: first, provider: "Atlas Cloud")
+        draft.restoreSeed(from: record)
+        try require(draft.seedMode == .fixed && draft.seed == "101", "reuse random recipe as the recorded fixed seed")
+        let reused = try draft.request(randomSeed: nextSeed)
+        try require(reused.parameters == first.parameters, "reused recipe sends original random seed")
+
+        for preset in ImageModelCatalog.presets {
+            draft.selectPreset(preset.id)
+            for mode in SeedMode.allCases {
+                draft.seedMode = mode
+                draft.seed = "invalid but unsupported"
+                for count in [0, 1] {
+                    draft.referenceImages = count == 0 ? [] : [ReferenceImage(remoteURL: URL(string: "https://example.com/reference.png")!)]
+                    let request = try draft.request(randomSeed: nextSeed)
+                    try require(request.parameters["seed"] == nil, "unsupported seed omitted for text and edit routes")
+                    try require(request.seedMode == .providerDefault, "unsupported mode not claimed in metadata")
+                }
+            }
+            draft.selectPreset(ImageModelCatalog.customSelectionID)
+            draft.model = preset.id
+            draft.seedMode = .fixed
+            try require(!draft.supportsSeedControl, "known model capability applies in custom mode")
+            let request = try draft.request()
+            try require(request.parameters["seed"] == nil, "custom mode cannot send unsupported known seed")
+        }
+    }
+
+    private static func checkReportedSeeds() throws {
+        let response = Data(#"{"data":{"status":"succeeded","seed":456,"outputs":[{"url":"https://example.com/1.png","seed":0},"https://example.com/2.png",{"image_url":"https://example.com/3.png","seed":"789"}]}}"#.utf8)
+        let phase = try AtlasCloudClient.decodePrediction(data: response)
+        try require(phase == .completed(
+            ["https://example.com/1.png", "https://example.com/2.png", "https://example.com/3.png"],
+            seed: 456,
+            outputSeeds: [0, nil, 789]
+        ), "provider seeds remain aligned with mixed output formats")
+        for invalid in ["true", "-1", "12.5", "9007199254740992", "null", #""unknown""#] {
+            let data = Data("{\"status\":\"completed\",\"seed\":\(invalid),\"outputs\":[\"https://example.com/1.png\"]}".utf8)
+            let result = try AtlasCloudClient.decodePrediction(data: data)
+            try require(result == .completed(["https://example.com/1.png"]), "invalid reported seeds stay unavailable")
+        }
+    }
+
+    private static func checkSeedPersistence() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("VisualForgeSeeds-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = LocalLibraryStore(baseDirectory: folder)
+        var draft = GenerationDraft()
+        draft.selectPreset(ImageModelCatalog.customSelectionID)
+        draft.model = "custom/seed-capable-model"
+        draft.prompt = "Seed persistence"
+        draft.seedMode = .random
+        var record = GenerationRecord(request: try draft.request(randomSeed: { 123 }), provider: "Atlas Cloud")
+        record.reportedSeed = 456
+        record.outputSeeds = [789, nil]
+        record.localPaths = [folder.appendingPathComponent("1.png").path, folder.appendingPathComponent("2.png").path]
+        record.status = .complete
+        try await store.save([record], revision: 1)
+        try await store.saveMetadata(for: record)
+        let loaded = await store.load()
+        try require(loaded.first?.requestedSeed == 123, "request seed survives library reload")
+        try require(loaded.first?.seedMode == .random, "seed mode survives library reload")
+        try require(loaded.first?.reportedSeed == 456 && loaded.first?.outputSeeds == [789, nil], "reported seeds survive library reload")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        for filename in ["1.json", "2.json"] {
+            let data = try Data(contentsOf: folder.appendingPathComponent(filename))
+            let saved = try decoder.decode(GenerationRecord.self, from: data)
+            try require(saved.requestedSeed == 123 && saved.outputSeeds == [789, nil], "each image has seed metadata")
+        }
+        draft.restoreSeed(from: record)
+        try require(draft.seed == "789", "reuse prefers the first image's reported seed")
+
+        // Simulate a pre-feature library entry with no newly introduced fields.
+        let encoder = JSONEncoder()
+        var legacy = try JSONSerialization.jsonObject(with: encoder.encode(record)) as! [String: Any]
+        for key in ["seedMode", "reportedSeed", "outputSeeds"] { legacy.removeValue(forKey: key) }
+        let oldRecord = try JSONDecoder().decode(GenerationRecord.self, from: JSONSerialization.data(withJSONObject: legacy))
+        try require(oldRecord.seedMode == nil && oldRecord.requestedSeed == 123, "old entries retain their existing seed parameter")
+        legacy["parameters"] = [:] as [String: Any]
+        let seedless = try JSONDecoder().decode(GenerationRecord.self, from: JSONSerialization.data(withJSONObject: legacy))
+        try require(seedless.reusableSeed == nil, "old seedless images never acquire an invented seed")
     }
 
     private static func checkGrokImaginePresetRequest() throws {

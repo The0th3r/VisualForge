@@ -311,6 +311,7 @@ private struct GenerationDetailView: View {
                         }
 
                         recipeSection("Prompt", text: record.prompt)
+                        SeedInformationView(record: record)
                         if let negative = record.negativePrompt, !negative.isEmpty {
                             recipeSection("Negative prompt", text: negative)
                         }

@@ -63,6 +63,13 @@ struct CreateView: View {
             } else {
                 customModelControls
             }
+            SeedControlsView(
+                mode: $model.draft.seedMode,
+                seed: $model.draft.seed,
+                isSupported: model.draft.supportsSeedControl,
+                isCustomModel: model.draft.selectedPreset == nil,
+                validationMessage: model.draft.seedValidationMessage
+            )
             advancedControls
             GenerationActionsView(promptInput: model.promptInput)
         }
@@ -405,21 +412,6 @@ struct CreateView: View {
                 }
             }
 
-            if preset.capabilities.supportsSeed {
-                HStack(spacing: 12) {
-                    Toggle("Fixed seed", isOn: $model.draft.usesSeed)
-                        .toggleStyle(.switch)
-                        .tint(ForgePalette.ember)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(ForgePalette.muted)
-                    TextField("Seed", text: $model.draft.seed)
-                        .forgeField()
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                        .disabled(!model.draft.usesSeed)
-                        .opacity(model.draft.usesSeed ? 1 : 0.45)
-                }
-            }
-
             if !preset.capabilities.thinkingOptions.isEmpty
                 || !preset.capabilities.promptOptimizationModes.isEmpty {
                 Label(speedSummary, systemImage: "speedometer")
@@ -725,18 +717,6 @@ struct CreateView: View {
                     .forgeField()
             }
 
-            HStack(spacing: 12) {
-                Toggle("Fixed seed", isOn: $model.draft.usesSeed)
-                    .toggleStyle(.switch)
-                    .tint(ForgePalette.ember)
-                    .font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(ForgePalette.muted)
-                TextField("Seed", text: $model.draft.seed)
-                    .forgeField()
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                    .disabled(!model.draft.usesSeed)
-                    .opacity(model.draft.usesSeed ? 1 : 0.45)
-            }
         }
     }
 
@@ -810,6 +790,9 @@ struct CreateView: View {
                     .stroke(ForgePalette.line, lineWidth: 1)
             )
 
+            if let record = model.latestCompletedGeneration, !model.isGenerating {
+                SeedInformationView(record: record)
+            }
             recentStrip
         }
         .forgePanel(padding: 18)
@@ -1153,8 +1136,8 @@ private struct GenerationActionsView: View {
             }
             .buttonStyle(PrimaryForgeButtonStyle())
             .keyboardShortcut(.return, modifiers: [.command])
-            .disabled(model.isGenerating || promptIsEmpty)
-            .opacity(model.isGenerating || promptIsEmpty ? 0.55 : 1)
+            .disabled(model.isGenerating || promptIsEmpty || model.draft.seedValidationMessage != nil)
+            .opacity(model.isGenerating || promptIsEmpty || model.draft.seedValidationMessage != nil ? 0.55 : 1)
         }
     }
 }

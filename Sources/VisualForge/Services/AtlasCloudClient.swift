@@ -138,9 +138,14 @@ actor AtlasCloudClient {
         let rawStatus = (payload["status"] as? String ?? "processing").lowercased()
 
         if ["completed", "complete", "succeeded", "success"].contains(rawStatus) {
-            let outputs = outputStrings(from: payload["outputs"] ?? payload["output"])
+            let outputs = outputValues(from: payload["outputs"] ?? payload["output"])
             guard !outputs.isEmpty else { throw ForgeError.missingOutputs }
-            return .completed(outputs)
+            let seeds = outputs.map(\.seed)
+            return .completed(
+                outputs.map(\.value),
+                seed: seedValue(from: payload["seed"] ?? root["seed"]),
+                outputSeeds: seeds.contains(where: { $0 != nil }) ? seeds : []
+            )
         }
         if ["failed", "error", "cancelled", "canceled"].contains(rawStatus) {
             let message = readableError(payload["error"])
@@ -152,21 +157,30 @@ actor AtlasCloudClient {
         return .processing(rawStatus)
     }
 
-    private static func outputStrings(from value: Any?) -> [String] {
-        if let string = value as? String { return [string] }
-        if let strings = value as? [String] { return strings }
+    private static func outputValues(from value: Any?) -> [(value: String, seed: Int?)] {
+        if let string = value as? String { return [(string, nil)] }
         if let dictionary = value as? [String: Any] {
             for key in ["url", "image_url", "image", "output"] {
                 if let nested = dictionary[key] {
-                    let values = outputStrings(from: nested)
-                    if !values.isEmpty { return values }
+                    let values = outputValues(from: nested)
+                    if !values.isEmpty {
+                        let seed = seedValue(from: dictionary["seed"])
+                        return values.map { ($0.value, $0.seed ?? seed) }
+                    }
                 }
             }
         }
         if let array = value as? [Any] {
-            return array.flatMap { outputStrings(from: $0) }
+            return array.flatMap { outputValues(from: $0) }
         }
         return []
+    }
+
+    private static func seedValue(from value: Any?) -> Int? {
+        guard let value,
+              let data = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed),
+              let json = try? JSONDecoder().decode(JSONValue.self, from: data) else { return nil }
+        return GenerationSeed.value(from: json)
     }
 
     private static func errorMessage(from data: Data) -> String {

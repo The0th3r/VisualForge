@@ -61,13 +61,15 @@ actor LocalLibraryStore {
     }
 
     func saveMetadata(for record: GenerationRecord) throws {
-        guard let path = record.primaryPath else { return }
-        let imageURL = URL(fileURLWithPath: path)
-        let metadataURL = imageURL.deletingPathExtension().appendingPathExtension("json")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(record).write(to: metadataURL, options: .atomic)
+        let data = try encoder.encode(record)
+        for path in record.localPaths {
+            let imageURL = URL(fileURLWithPath: path)
+            let metadataURL = imageURL.deletingPathExtension().appendingPathExtension("json")
+            try data.write(to: metadataURL, options: .atomic)
+        }
     }
 
     func saveMarkedReference(
