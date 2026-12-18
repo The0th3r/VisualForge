@@ -112,11 +112,12 @@ extension View {
         modifier(ForgePanelModifier(padding: padding))
     }
 
-    func forgeField() -> some View {
+    func forgeField(multiline: Bool = false) -> some View {
         self
             .textFieldStyle(.plain)
             .padding(.horizontal, 12)
-            .frame(height: 40)
+            .padding(.vertical, multiline ? 10 : 0)
+            .frame(minHeight: 40, maxHeight: multiline ? nil : 40)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Color.black.opacity(0.22))

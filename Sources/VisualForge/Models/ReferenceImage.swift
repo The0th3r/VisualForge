@@ -11,6 +11,11 @@ struct ReferenceImage: Identifiable, Codable, Equatable, Sendable {
         "jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff", "gif", "heic", "heif"
     ]
 
+    static func isAvailable(_ path: String) -> Bool {
+        supportedExtensions.contains(URL(fileURLWithPath: path).pathExtension.lowercased())
+            && FileManager.default.isReadableFile(atPath: path)
+    }
+
     let id: UUID
     let source: Source
     let value: String
@@ -105,7 +110,7 @@ struct ReferenceImage: Identifiable, Codable, Equatable, Sendable {
         return url
     }
 
-    private static func mimeType(for fileExtension: String) -> String {
+    static func mimeType(for fileExtension: String) -> String {
         switch fileExtension {
         case "jpg", "jpeg": return "image/jpeg"
         case "png": return "image/png"
@@ -122,4 +127,38 @@ struct ReferenceImage: Identifiable, Codable, Equatable, Sendable {
 
 private extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
+}
+
+struct LibraryOutput: Identifiable, Sendable {
+    let path: String
+    let title: String
+    let detail: String
+    let prompt: String
+    let searchText: String
+    var id: String { path }
+
+    static func collect(_ records: [GenerationRecord]) -> [Self] {
+        var seen = Set<String>()
+        var images: [Self] = []
+        for record in records where record.status == .complete {
+            let model = ImageModelCatalog.preset(id: record.model)?.displayName ?? record.model
+            let title = record.characterName.map { $0 + " · " + (record.characterStep?.rawValue ?? record.prompt) } ?? record.prompt
+            for (index, path) in record.localPaths.enumerated() {
+                guard seen.insert(path).inserted, ReferenceImage.isAvailable(path) else { continue }
+                let filename = URL(fileURLWithPath: path).lastPathComponent
+                let batch = record.localPaths.count > 1 ? "\(index + 1)/\(record.localPaths.count) · " : ""
+                images.append(Self(path: path, title: title, detail: batch + model, prompt: record.prompt,
+                                   searchText: [title, record.prompt, model, record.model, filename].joined(separator: "\n")))
+            }
+        }
+        return images
+    }
+}
+
+extension Array where Element == ReferenceImage {
+    mutating func moveReference(_ id: UUID, to index: Int) {
+        guard indices.contains(index), let from = firstIndex(where: { $0.id == id }), from != index else { return }
+        let item = remove(at: from)
+        insert(item, at: index)
+    }
 }

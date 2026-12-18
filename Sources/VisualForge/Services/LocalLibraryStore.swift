@@ -45,7 +45,18 @@ actor LocalLibraryStore {
         index: Int,
         folderPath: String
     ) throws -> String {
-        let folder = URL(fileURLWithPath: folderPath, isDirectory: true)
+        var folder = URL(fileURLWithPath: folderPath, isDirectory: true)
+        if let name = record.characterFolder, record.characterID != nil {
+            for component in ["Characters", name] {
+                guard !component.isEmpty, component != ".", component != "..", !component.contains("/") else {
+                    throw ForgeError.invalidOption("Invalid character folder name.")
+                }
+                folder.appendPathComponent(component, isDirectory: true)
+                if (try? FileManager.default.destinationOfSymbolicLink(atPath: folder.path)) != nil {
+                    throw ForgeError.invalidOption("Choose an output folder without symbolic links in the character path.")
+                }
+            }
+        }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 
         let timestampFormatter = DateFormatter()
@@ -54,7 +65,8 @@ actor LocalLibraryStore {
         let timestamp = timestampFormatter.string(from: record.createdAt)
         let slug = Self.filenameSlug(record.prompt)
         let suffix = index == 0 ? "" : "-\(index + 1)"
-        let filename = "\(timestamp)-\(slug)\(suffix).\(output.fileExtension)"
+        let identifier = record.characterFolder == nil ? "" : "-\(record.id.uuidString.prefix(8))"
+        let filename = "\(timestamp)-\(slug)\(identifier)\(suffix).\(output.fileExtension)"
         let fileURL = folder.appendingPathComponent(filename)
         try output.data.write(to: fileURL, options: [.atomic])
         return fileURL.path

@@ -11,6 +11,8 @@ struct PresetChoice: Identifiable, Equatable, Hashable, Sendable {
 struct ImageSizeOption: Identifiable, Equatable, Hashable, Sendable {
     let width: Int
     let height: Int
+    var ratio: String? = nil
+    var sizeLabel: String { ratio ?? billingTier }
 
     var id: String { apiValue }
     var apiValue: String { "\(width)*\(height)" }
@@ -26,6 +28,8 @@ struct ImageSizeOption: Identifiable, Equatable, Hashable, Sendable {
 }
 
 enum ReferenceImageBilling: Equatable, Sendable {
+    case variable
+    case perEdit(String)
     case firstIncluded(additional: String)
     case each(String)
 }
@@ -44,6 +48,8 @@ struct ReferenceImageCapability: Equatable, Sendable {
     let defaultAspectRatio: String?
     let backgroundOptions: [PresetChoice]
     let defaultBackground: String?
+    var supportsTextBackground = false
+    var requiresAlphaReference = true
 }
 
 struct ImagePricingTier: Equatable, Hashable, Sendable {
@@ -127,6 +133,10 @@ struct ImageModelPreset: Identifiable, Equatable, Sendable {
     }
 
     var resolutionSummary: String {
+        if let summary = studio?.summary { return summary }
+        if let largest = capabilities.sizeOptions.first, largest.ratio != nil {
+            return "Up to " + largest.megapixelsLabel
+        }
         if !capabilities.resolutionOptions.isEmpty {
             return capabilities.resolutionOptions.map(\.title).joined(separator: " / ")
         }
@@ -210,6 +220,78 @@ struct ImageModelPreset: Identifiable, Equatable, Sendable {
         )
     )
 
+    static let seedreamV55 = ImageModelPreset(
+        id: "bytedance/seedream-v5.5/text-to-image",
+        displayName: "Seedream 5.5",
+        maker: "ByteDance",
+        summary: "Generate a single image with fine text, wide canvases and optional transparency.",
+        outputCount: 1,
+        capabilities: ImageModelCapabilities(
+            promptRecommendedWordLimit: 600, promptMaximumCharacters: nil,
+            imageCountOptions: [], defaultImageCount: nil,
+            aspectRatioOptions: [], defaultAspectRatio: nil,
+            resolutionOptions: [], defaultResolution: nil,
+            qualityOptions: [], defaultQuality: nil, pricingTiers: [],
+            sizeOptions: [
+                .init(width: 2880, height: 2880, ratio: "1:1"),
+                .init(width: 3264, height: 2448, ratio: "4:3"),
+                .init(width: 2448, height: 3264, ratio: "3:4"),
+                .init(width: 3840, height: 2160, ratio: "16:9"),
+                .init(width: 2160, height: 3840, ratio: "9:16"),
+                .init(width: 3504, height: 2336, ratio: "3:2"),
+                .init(width: 2336, height: 3504, ratio: "2:3"),
+                .init(width: 4368, height: 1872, ratio: "21:9"),
+                .init(width: 2048, height: 2048, ratio: "1:1"),
+                .init(width: 2368, height: 1776, ratio: "4:3"),
+                .init(width: 1776, height: 2368, ratio: "3:4"),
+                .init(width: 2816, height: 1584, ratio: "16:9"),
+                .init(width: 1584, height: 2816, ratio: "9:16"),
+                .init(width: 2496, height: 1664, ratio: "3:2"),
+                .init(width: 1664, height: 2496, ratio: "2:3"),
+                .init(width: 3136, height: 1344, ratio: "21:9"),
+                .init(width: 1536, height: 1536, ratio: "1:1"),
+                .init(width: 1792, height: 1344, ratio: "4:3"),
+                .init(width: 1344, height: 1792, ratio: "3:4"),
+                .init(width: 2048, height: 1152, ratio: "16:9"),
+                .init(width: 1152, height: 2048, ratio: "9:16"),
+                .init(width: 1872, height: 1248, ratio: "3:2"),
+                .init(width: 1248, height: 1872, ratio: "2:3"),
+                .init(width: 2352, height: 1008, ratio: "21:9"),
+                .init(width: 1024, height: 1024, ratio: "1:1"),
+                .init(width: 1152, height: 864, ratio: "4:3"),
+                .init(width: 864, height: 1152, ratio: "3:4"),
+                .init(width: 1424, height: 800, ratio: "16:9"),
+                .init(width: 800, height: 1424, ratio: "9:16"),
+                .init(width: 1248, height: 832, ratio: "3:2"),
+                .init(width: 832, height: 1248, ratio: "2:3"),
+                .init(width: 1568, height: 672, ratio: "21:9")
+            ],
+            defaultSize: "2048*2048",
+            outputFormats: [
+                .init(value: "png", title: "PNG", detail: "Supports transparency"),
+                .init(value: "jpeg", title: "JPEG", detail: "Always opaque")
+            ],
+            defaultOutputFormat: "png",
+            thinkingOptions: [], defaultThinking: nil,
+            promptOptimizationModes: [], defaultPromptOptimizationMode: nil,
+            supportsBase64Output: true, supportsNegativePrompt: false, supportsSeed: false,
+            referenceImages: ReferenceImageCapability(
+                editModelID: "bytedance/seedream-v5.5/edit",
+                editSummary: "Edit up to 10 references. Choose a matching output ratio to preserve the original framing.",
+                payloadParameter: "reference_images", minimumCount: 1, maximumCount: 10,
+                supportedFormats: "JPEG, PNG, WEBP, BMP, TIFF, GIF, HEIC, HEIF · 30 MB each",
+                billing: .perEdit("$0.0301"), promptReferenceHint: "Draw marks on a reference to indicate where to edit.",
+                displayIndexOffset: 1, aspectRatioOptions: nil, defaultAspectRatio: nil,
+                backgroundOptions: [
+                    .init(value: "auto", title: "Auto", detail: "Model chooses"),
+                    .init(value: "transparent", title: "Transparent", detail: "PNG with alpha"),
+                    .init(value: "opaque", title: "Opaque", detail: "Solid background")
+                ],
+                defaultBackground: "auto", supportsTextBackground: true, requiresAlphaReference: false
+            )
+        )
+    )
+
     private static let grokAspectRatios: [PresetChoice] = [
         .init(value: "1:1", title: "1:1", detail: "Square"),
         .init(value: "3:4", title: "3:4", detail: "Portrait"),
@@ -289,7 +371,7 @@ struct ImageModelPreset: Identifiable, Equatable, Sendable {
 
 enum ImageModelCatalog {
     static let customSelectionID = "__custom_model__"
-    static let presets: [ImageModelPreset] = [.seedreamV5Pro, .grokImagineImage2]
+    static let presets: [ImageModelPreset] = [.seedreamV55, .seedreamV5Pro, .grokImagineImage2] + StudioModel.allCases.map(\.preset)
 
     static func preset(id: String) -> ImageModelPreset? {
         presets.first { $0.matches(modelID: id) }

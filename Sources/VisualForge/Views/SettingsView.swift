@@ -31,6 +31,12 @@ struct SettingsView: View {
 
                     VStack(spacing: 18) {
                         connectionSummary
+                        VStack(alignment: .leading, spacing: 10) {
+                            Toggle("Local MCP access", isOn: $model.localControl)
+                            Text(model.controlStatus).font(.caption.bold())
+                            Text("Apps running as you can read character details and image paths, edit profiles and choose references. Paid generations and Marinara exports require review here.")
+                                .font(.caption).foregroundStyle(ForgePalette.muted)
+                        }.forgePanel(padding: 16)
                         privacyPanel
                     }
                     .frame(width: 300)

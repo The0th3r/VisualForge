@@ -1,10 +1,15 @@
 import AppKit
+import QuickLook
 import SwiftUI
 
 struct LibraryView: View {
     @EnvironmentObject private var model: VisualForgeModel
+    @State private var favoritesOnly = false
+    @State private var initialOutput = 0
+    @State private var quickLook: URL?
     @State private var search = ""
     @State private var selectedRecord: GenerationRecord?
+    @State private var openUpscaler = false
     @State private var recordPendingDeletion: GenerationRecord?
 
     private var filteredRecords: [GenerationRecord] {
@@ -26,6 +31,7 @@ struct LibraryView: View {
                     subtitle: "Every finished image and its recipe, stored on this Mac."
                 )
                 Spacer()
+                Toggle("★ Favorites", isOn: $favoritesOnly).toggleStyle(.button)
                 Button { model.revealOutputFolder() } label: {
                     Label("Show in Finder", systemImage: "folder.fill")
                 }
@@ -58,10 +64,15 @@ struct LibraryView: View {
                     .stroke(ForgePalette.line, lineWidth: 1)
             )
             .padding(.horizontal, 28)
-            .padding(.bottom, 18)
+            .padding(.bottom, 8)
+            Text("Drag an image to Forge or Characters in the sidebar to add a reference, or drag to Finder to export.")
+                .font(.caption).foregroundStyle(ForgePalette.muted)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 28).padding(.bottom, 12)
 
             if model.generations.isEmpty {
                 emptyState
+            } else if favoritesOnly {
+                favoriteGrid
             } else if filteredRecords.isEmpty {
                 noResults
             } else {
@@ -74,6 +85,11 @@ struct LibraryView: View {
                             ZStack(alignment: .bottomTrailing) {
                                 GenerationCard(record: record)
                                     .onTapGesture { selectedRecord = record }
+                                if let path = record.primaryPath {
+                                    FavoriteButton(path: path)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                                        .padding(.leading, 10)
+                                }
 
                                 Button {
                                     recordPendingDeletion = record
@@ -98,7 +114,29 @@ struct LibraryView: View {
                                 .help(record.status.isActive ? "Cancel this generation before deleting it" : "Delete from Library")
                             }
                             .contextMenu {
-                                Button("Reuse recipe") { model.reforge(record) }
+                                if let path = record.primaryPath {
+                                    Button("Copy Image") { model.copyImage(path) }
+                                    Button("Quick Look") { quickLook = URL(fileURLWithPath: path) }
+                                    if record.localPaths.count > 1 {
+                                        Menu("Edit in Forge") {
+                                            ForEach(record.localPaths.indices, id: \.self) { i in
+                                                Button("Image \(i + 1)") { model.editInForge(record, output: i) }
+                                            }
+                                        }
+                                    } else {
+                                        Button("Edit in Forge") { model.editInForge(record) }
+                                    }
+                                    Button("Edit in Chat") { model.newChat(path: path) }
+                                }
+                                if record.model != UpscaleOptions.model {
+                                    Button("Reuse recipe") { model.reforge(record) }
+                                }
+                                if !record.localPaths.isEmpty {
+                                    Button("Upscale…") {
+                                        openUpscaler = true
+                                        selectedRecord = record
+                                    }
+                                }
                                 if !record.localPaths.isEmpty {
                                     Button("Show in Finder") { model.reveal(record) }
                                 }
@@ -116,8 +154,9 @@ struct LibraryView: View {
                 .scrollIndicators(.hidden)
             }
         }
-        .sheet(item: $selectedRecord) { record in
-            GenerationDetailView(record: record)
+        .quickLookPreview($quickLook)
+        .sheet(item: $selectedRecord, onDismiss: { openUpscaler = false; initialOutput = 0 }) { record in
+            GenerationDetailView(outputIndex: initialOutput, record: record, openUpscaler: $openUpscaler)
                 .environmentObject(model)
         }
         .alert(
@@ -140,6 +179,32 @@ struct LibraryView: View {
                 Text("This removes the saved recipe from the Visual Forge library.")
             } else {
                 Text("The generated image files and saved recipe metadata will be moved to the macOS Trash, and the entry will be removed from the Visual Forge library.")
+            }
+        }
+    }
+
+    private var favoriteGrid: some View {
+        let records = filteredRecords.filter { !model.favorites.isDisjoint(with: $0.localPaths) }
+        return ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 230, maximum: 310), spacing: 16)], spacing: 16) {
+                ForEach(records) { record in
+                    ForEach(record.localPaths.indices.filter { model.favorites.contains(record.localPaths[$0]) }, id: \.self) { i in
+                        let path = record.localPaths[i]
+                        VStack(alignment: .leading) {
+                            CachedLocalImage(path: path, maximumPixelSize: 640)
+                                .scaledToFit().frame(maxWidth: .infinity).frame(height: 180)
+                                .outputActions(path)
+                                .onTapGesture { initialOutput = i; selectedRecord = record }
+                                .overlay(alignment: .topTrailing) { FavoriteButton(path: path).padding(6) }
+                            Text(record.prompt).lineLimit(2).font(.caption)
+                        }.forgePanel(padding: 10)
+                    }
+                }
+            }.padding(.horizontal, 28)
+        }.overlay {
+            if records.isEmpty {
+                ContentUnavailableView("No matching favorites", systemImage: "star",
+                    description: Text("Star any image in the Library. Open a batch to star individual outputs."))
             }
         }
     }
@@ -194,6 +259,7 @@ private struct GenerationCard: View {
                         .resizable()
                         .interpolation(.medium)
                         .scaledToFill()
+                        .onDrag { NSItemProvider(object: URL(fileURLWithPath: path) as NSURL) }
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: record.status.symbol)
@@ -263,10 +329,12 @@ private struct GenerationCard: View {
 }
 
 private struct GenerationDetailView: View {
+    @State var outputIndex: Int
     @EnvironmentObject private var model: VisualForgeModel
     @Environment(\.dismiss) private var dismiss
     @State private var showsDeleteConfirmation = false
     let record: GenerationRecord
+    @Binding var openUpscaler: Bool
 
     var body: some View {
         ZStack {
@@ -274,12 +342,13 @@ private struct GenerationDetailView: View {
             HStack(spacing: 0) {
                 ZStack {
                     Color.black.opacity(0.24)
-                    if let path = record.primaryPath, let image = NSImage(contentsOfFile: path) {
+                    if record.localPaths.indices.contains(outputIndex), let image = NSImage(contentsOfFile: record.localPaths[outputIndex]) {
                         Image(nsImage: image)
                             .resizable()
                             .interpolation(.high)
                             .scaledToFit()
                             .padding(24)
+                            .outputActions(record.localPaths[outputIndex], autoFocus: true)
                     } else {
                         Image(systemName: record.status.symbol)
                             .font(.system(size: 50))
@@ -310,7 +379,40 @@ private struct GenerationDetailView: View {
                             .foregroundStyle(ForgePalette.muted)
                         }
 
-                        recipeSection("Prompt", text: record.prompt)
+                        if record.localPaths.count > 1 {
+                            Picker("Image", selection: $outputIndex) {
+                                ForEach(record.localPaths.indices, id: \.self) { i in Text("Image \(i+1)").tag(i) }
+                            }
+                        }
+                        if record.localPaths.indices.contains(outputIndex) {
+                            HStack {
+                                FavoriteButton(path: record.localPaths[outputIndex])
+                                Button("Copy Image") { model.copyImage(record.localPaths[outputIndex]) }
+                                CompareButton(record: record, path: record.localPaths[outputIndex])
+                            }
+                            Button {
+                                dismiss()
+                                model.editInForge(record, output: outputIndex)
+                            } label: {
+                                Label("Edit in Forge", systemImage: "wand.and.stars")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(SecondaryForgeButtonStyle())
+                            Button {
+                                model.newChat(path: record.localPaths[outputIndex])
+                                dismiss()
+                            } label: {
+                                Label("Edit in Chat", systemImage: "bubble.left.and.bubble.right")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(SecondaryForgeButtonStyle())
+                            UpscalePanel(path: record.localPaths[outputIndex], expanded: $openUpscaler) {
+                                model.generate(upscale: $0)
+                                dismiss()
+                                if model.queueing { model.selection = .create }
+                            }
+                        }
+                        recipeSection(record.model == UpscaleOptions.model ? "Upscale" : "Prompt", text: record.prompt)
                         SeedInformationView(record: record)
                         if let negative = record.negativePrompt, !negative.isEmpty {
                             recipeSection("Negative prompt", text: negative)
@@ -344,14 +446,16 @@ private struct GenerationDetailView: View {
                         }
 
                         HStack(spacing: 10) {
-                            Button {
-                                model.reforge(record)
-                                dismiss()
-                            } label: {
-                                Label("Reuse recipe", systemImage: "arrow.clockwise")
-                                    .frame(maxWidth: .infinity)
+                            if record.model != UpscaleOptions.model {
+                                Button {
+                                    model.reforge(record)
+                                    dismiss()
+                                } label: {
+                                    Label("Reuse recipe", systemImage: "arrow.clockwise")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(PrimaryForgeButtonStyle())
                             }
-                            .buttonStyle(PrimaryForgeButtonStyle())
 
                             if !record.localPaths.isEmpty {
                                 Button { model.reveal(record) } label: {

@@ -18,7 +18,12 @@ CLANG_MODULE_CACHE_PATH="$BUILD_ROOT/ModuleCache" swiftc \
     "$PROJECT_DIR/Sources/VisualForge/Models/ReferenceImage.swift" \
     "$PROJECT_DIR/Sources/VisualForge/Models/ImageMarkup.swift" \
     "$PROJECT_DIR/Sources/VisualForge/Models/ImageModelPreset.swift" \
+    "$PROJECT_DIR/Sources/VisualForge/Models/StudioModel.swift" \
     "$PROJECT_DIR/Sources/VisualForge/Models/Generation.swift" \
+    "$PROJECT_DIR/Sources/VisualForge/Models/ImageChat.swift" \
+    "$PROJECT_DIR/Sources/VisualForge/Models/CharacterProfile.swift" \
+    "$PROJECT_DIR/Sources/VisualForge/Models/Marinara.swift" \
+    "$PROJECT_DIR/Sources/VisualForge/Services/MarinaraClient.swift" \
     "$PROJECT_DIR/Sources/VisualForge/Models/ProviderConfiguration.swift" \
     "$PROJECT_DIR/Sources/VisualForge/Services/AtlasCloudClient.swift" \
     "$PROJECT_DIR/Sources/VisualForge/Services/LocalLibraryStore.swift" \

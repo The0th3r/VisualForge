@@ -3,7 +3,7 @@ import CoreGraphics
 import CoreText
 
 enum ImageMarkupRenderer {
-    static func pngData(image: NSImage, marks: [ImageMark]) throws -> Data {
+    static func pngData(image: NSImage, marks: [ImageMark], layer: String = "") throws -> Data {
         guard let sourceImage = cgImage(from: image) else {
             throw ForgeError.markupRenderingFailed
         }
@@ -27,13 +27,42 @@ enum ImageMarkupRenderer {
         context.setAllowsAntialiasing(true)
         context.setShouldAntialias(true)
         context.interpolationQuality = .high
-        context.draw(sourceImage, in: CGRect(origin: .zero, size: canvasSize))
+        let bounds = CGRect(origin: .zero, size: canvasSize)
+        let mask = layer == "mask" || layer == "mask_image"
+        if layer.isEmpty {
+            context.draw(sourceImage, in: bounds)
+        } else if mask {
+            if layer == "mask_image", min(width, height) < 512 || width * height > 4_194_304 || max(width, height) > 8 * min(width, height) {
+                throw ForgeError.invalidOption("For a Nano Banana mask use a source at least 512 px per side, up to 4 MP and at most 8:1.")
+            }
+            context.setShouldAntialias(false)
+            context.setFillColor(CGColor(gray: 0, alpha: 1))
+            context.fill(bounds)
+            context.setBlendMode(layer == "mask" ? .clear : .copy)
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.setStrokeColor(CGColor(gray: 1, alpha: 1))
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+        } else {
+            context.clear(bounds)
+        }
 
         context.saveGState()
         context.translateBy(x: 0, y: CGFloat(height))
         context.scaleBy(x: 1, y: -1)
 
         for mark in marks {
+            if mask, let path = path(for: mark, canvasSize: canvasSize) {
+                let stroke = max(2, mark.lineWidthRatio * Double(min(width, height)))
+                if mark.tool == .freehand, mark.points.count == 1, let point = mark.points.first?.point(in: canvasSize) {
+                    context.fillEllipse(in: CGRect(x: point.x - stroke/2, y: point.y - stroke/2, width: stroke, height: stroke))
+                } else {
+                    context.addPath(path)
+                    context.setLineWidth(stroke)
+                    context.drawPath(using: mark.tool == .freehand ? .stroke : .fill)
+                }
+                continue
+            }
             draw(mark, in: context, canvasSize: canvasSize)
         }
         context.restoreGState()

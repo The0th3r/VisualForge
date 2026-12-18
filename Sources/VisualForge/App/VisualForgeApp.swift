@@ -32,11 +32,18 @@ struct VisualForgeApp: App {
                     .keyboardShortcut("2", modifiers: [.command])
                 Button("Open Connections") { model.selection = .settings }
                     .keyboardShortcut("3", modifiers: [.command])
+                Button("Open Chat") { model.selection = .chat }
+                    .keyboardShortcut("4", modifiers: [.command])
+                Button("Open Characters") { model.selection = .characters }
+                    .keyboardShortcut("5", modifiers: [.command])
             }
             CommandMenu("Forge") {
-                Button("Start Generation") { model.generate() }
+                Button(model.queueing ? "Add to Queue" : model.selection == .chat ? "Send Message" : "Start Generation") {
+                    if model.selection == .chat { model.sendChat() }
+                    else { model.generate() }
+                }
                     .keyboardShortcut(.return, modifiers: [.command])
-                    .disabled(model.isGenerating)
+                    .disabled((model.selection == .chat && model.chatJob != nil) || model.selection == .characters)
                 Button("Cancel Generation") { model.cancelCurrentGeneration() }
                     .keyboardShortcut(".", modifiers: [.command])
                     .disabled(!model.isGenerating)

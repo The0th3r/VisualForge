@@ -9,26 +9,219 @@ struct ForgeNotice: Equatable {
 
 @MainActor
 final class VisualForgeModel: ObservableObject {
+    @Published private(set) var favorites: Set<String> = [] {
+        didSet { preferences.set(Array(favorites), forKey: "favoriteOutputs") }
+    }
+
+    func toggleFavorite(_ path: String) {
+        if !favorites.insert(path).inserted { favorites.remove(path) }
+    }
+
+    func moveReference(_ id: UUID, to index: Int) {
+        var images = draft.referenceImages
+        images.moveReference(id, to: index)
+        if images.first?.id != draft.referenceImages.first?.id && draft.activeLayer != nil {
+            showNotice(.init(kind: .info, message: "Remove the mask or markup layer before changing the primary reference."))
+            return
+        }
+        draft.referenceImages = images
+        if let layer = draft.layer, layer.sourceID != images.first?.id { draft.layer = nil }
+        normalizeTransparentBackground()
+    }
+
+    func addCharacterFiles(_ urls: [URL], to id: UUID) {
+        guard let i = characters.firstIndex(where: { $0.id == id }) else { return }
+        var profile = characters[i]
+        if profile.step == .identity {
+            guard profile.ready else {
+                showNotice(.init(kind: .info, message: "Complete Identity first to add Portrait references."))
+                return
+            }
+            profile.step = .portrait
+        }
+        guard let cap = profile.models.first(where: { $0.id == profile.activeModel })?.capabilities.referenceImages else { return }
+        var seen = Set(profile.sources.compactMap { profile.approvedPath($0, in: generations) } + profile.extras.map(\.value))
+        let accepted = urls.filter { $0.isFileURL && ReferenceImage.isAvailable($0.path) && seen.insert($0.path).inserted }
+            .prefix(max(0, cap.maximumCount - profile.referenceCount))
+        profile.extras += accepted.map(ReferenceImage.init(localURL:))
+        characters[i] = profile
+        if accepted.count != urls.count {
+            showNotice(.init(kind: .info, message: "Skipped duplicates, unavailable files or images beyond the model limit."))
+        }
+    }
+
+    func dropReferences(_ urls: [URL], into section: AppSection) -> Bool {
+        let files = urls.filter { $0.isFileURL && ReferenceImage.isAvailable($0.path) }
+        guard !files.isEmpty else { return false }
+        if section == .create {
+            guard draft.selectedPreset?.capabilities.referenceImages != nil else {
+                showNotice(.init(kind: .info, message: "Choose a Forge model that accepts references first."))
+                return false
+            }
+            let count = draft.referenceImages.count
+            addReferenceFiles(files)
+            guard draft.referenceImages.count > count else { return false }
+        } else if section == .characters {
+            guard let profile = characters.first(where: { $0.id.uuidString == selectedCharacter }) ?? characters.first else {
+                showNotice(.init(kind: .info, message: "Create a character first."))
+                return false
+            }
+            let count = profile.step == .identity ? 0 : profile.extras.count
+            addCharacterFiles(files, to: profile.id)
+            guard let updated = characters.first(where: { $0.id == profile.id }),
+                  updated.extras.count > count else { return false }
+        } else { return false }
+        selection = section
+        return true
+    }
+
     @Published var selection: AppSection = .create
     @Published var draft: GenerationDraft
+    @Published private(set) var previousForgeDraft: GenerationDraft?
+    @Published private var libraryEditID: UUID?
+
+    var libraryEditPath: String? {
+        guard let id = libraryEditID, let first = draft.referenceImages.first, first.id == id else { return nil }
+        return first.value
+    }
     @Published private(set) var generations: [GenerationRecord] = []
     @Published private(set) var currentGenerationID: UUID?
     @Published private(set) var hasAPIKey: Bool
     @Published var notice: ForgeNotice?
     @Published private(set) var settings: ProviderConfiguration
 
+    private let preferences: UserDefaults
+    private let bridgeDirectory: URL
+    private(set) var characterLoadFailed = false
+    @Published var characters: [CharacterProfile] = [] {
+        didSet {
+            if !characterLoadFailed, let data = try? JSONEncoder().encode(characters) {
+                preferences.set(data, forKey: "characterProfiles")
+            }
+        }
+    }
+    @Published var selectedCharacter = "" {
+        didSet { preferences.set(selectedCharacter, forKey: "selectedCharacter") }
+    }
+    @Published var localControl = false {
+        didSet {
+            preferences.set(localControl, forKey: "localControl")
+            updateBridge()
+        }
+    }
+    @Published var controlStatus = "Off"
+    @Published var exportReview: GenerationRecord?
+    private var bridge: ForgeBridge?
+
+    private func updateBridge() {
+        bridge = nil
+        controlStatus = "Off"
+        guard localControl else { return }
+        do {
+            bridge = try ForgeBridge(directory: bridgeDirectory) { [weak self] data in
+                guard let self else { throw ForgeError.invalidOption("Visual Forge closed.") }
+                return try self.handleTool(data)
+            }
+            controlStatus = "Listening on this Mac"
+        } catch { controlStatus = error.localizedDescription }
+    }
+
     let promptInput: PromptInputModel
+    let chatInput = PromptInputModel()
+    @Published var chat = ImageChat()
+    private var chatDrafts: [UUID: (ImageChat, String)] = [:]
+
+    func newChat(path: String? = nil) {
+        let source = path.map { ReferenceImage(localURL: URL(fileURLWithPath: $0)) }
+        openChat(ImageChat(presetID: chat.presetID, source: source))
+    }
+
+    func openChat(_ next: ImageChat) {
+        if chat.id != next.id {
+            if chat.source != nil || !chatInput.text.isEmpty || generations.contains(where: { $0.conversationID == chat.id }) {
+                chatDrafts[chat.id] = (chat, chatInput.text)
+            }
+            let saved = chatDrafts.removeValue(forKey: next.id)
+            chat = saved?.0 ?? next
+            chatInput.text = saved?.1 ?? ""
+        }
+        selection = .chat
+    }
+
+    var pendingChats: [(ImageChat, String)] {
+        let ids = Set(generations.compactMap(\.conversationID))
+        return chatDrafts.values.filter { !ids.contains($0.0.id) && (!$0.1.isEmpty || $0.0.source != nil) }
+    }
+
+    func sendChat() {
+        guard selection == .chat, chatJob == nil,
+              !chatInput.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        generate(conversation: chat)
+    }
 
     private let client: AtlasCloudClient
     private let library: LocalLibraryStore
-    private var activeTasks: [UUID: Task<Void, Never>] = [:]
+    private struct Job {
+        let id: UUID
+        let request: GenerationRequest
+        let configuration: ProviderConfiguration
+        let key: String
+    }
+    private var waiting: [Job] = []
+    private var libraryReady = false
+    private var running: Task<Void, Never>?
+    private let readKey: () throws -> String?
+    @Published private(set) var queuePaused = false
+
+    var jobs: [GenerationRecord] {
+        generations.filter { $0.status.isActive }.reversed()
+    }
+
+    var chatJob: GenerationRecord? {
+        generations.first { $0.conversationID == chat.id && $0.status.isActive }
+    }
+
+    var queueing: Bool { isGenerating || queuePaused }
+
+    func toggleQueue() {
+        queuePaused.toggle()
+        startNext()
+    }
+
+    func cancelJob(_ id: UUID) {
+        if currentGenerationID == id { running?.cancel(); return }
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        waiting.remove(at: index)
+        updateRecord(id) {
+            $0.status = .cancelled
+            $0.errorMessage = "Removed before submission."
+        }
+    }
+
+    private func startNext() {
+        guard !isGenerating, !queuePaused, !waiting.isEmpty else { return }
+        let job = waiting.removeFirst()
+        currentGenerationID = job.id
+        updateRecord(job.id) { $0.status = .submitting }
+        running = Task { [weak self] in
+            await self?.runGeneration(recordID: job.id, request: job.request,
+                                      configuration: job.configuration, apiKey: job.key)
+        }
+    }
     private var noticeTask: Task<Void, Never>?
     private var persistenceRevision = 0
 
     init(
         client: AtlasCloudClient = AtlasCloudClient(),
-        library: LocalLibraryStore = LocalLibraryStore()
+        library: LocalLibraryStore = LocalLibraryStore(),
+        preferences: UserDefaults = .standard,
+        readKey: @escaping () throws -> String? = KeychainStore.readAPIKey,
+        bridgeDirectory: URL = ForgeBridge.defaultDirectory
     ) {
+        self.readKey = readKey
+        self.preferences = preferences
+        favorites = Set(preferences.stringArray(forKey: "favoriteOutputs") ?? [])
+        self.bridgeDirectory = bridgeDirectory
         let configuration = ProviderConfiguration.load()
         settings = configuration
         var startingDraft = GenerationDraft()
@@ -42,12 +235,23 @@ final class VisualForgeModel: ObservableObject {
         promptInput = PromptInputModel(text: startingDraft.prompt)
         self.client = client
         self.library = library
-        hasAPIKey = ((try? KeychainStore.readAPIKey()) ?? nil)?.isEmpty == false
+        hasAPIKey = preferences === UserDefaults.standard && ((try? KeychainStore.readAPIKey()) ?? nil)?.isEmpty == false
+        if let stored = preferences.data(forKey: "characterProfiles"), !stored.isEmpty {
+            do { characters = try JSONDecoder().decode([CharacterProfile].self, from: stored) }
+            catch { characterLoadFailed = true }
+        }
+        selectedCharacter = preferences.string(forKey: "selectedCharacter") ?? ""
 
         Task { [weak self, library] in
             var saved = await library.load()
             var repaired = false
             for index in saved.indices where saved[index].status.isActive {
+                if saved[index].status == .queued {
+                    saved[index].status = .cancelled
+                    saved[index].errorMessage = "Visual Forge closed before submission."
+                    repaired = true
+                    continue
+                }
                 saved[index].status = .failed
                 saved[index].errorMessage = "Visual Forge closed before this generation finished."
                 repaired = true
@@ -57,7 +261,9 @@ final class VisualForgeModel: ObservableObject {
             let activeIDs = Set(self.generations.map(\.id))
             self.generations.append(contentsOf: saved.filter { !activeIDs.contains($0.id) })
             self.generations.sort { $0.createdAt > $1.createdAt }
-            if repaired { self.persistLibrary() }
+            self.libraryReady = true
+            if repaired || !activeIDs.isEmpty { self.persistLibrary() }
+            self.localControl = preferences.bool(forKey: "localControl")
         }
     }
 
@@ -85,12 +291,39 @@ final class VisualForgeModel: ObservableObject {
         }
     }
 
+    func editInForge(_ record: GenerationRecord, output: Int = 0) {
+        guard record.localPaths.indices.contains(output),
+              ReferenceImage.isAvailable(record.localPaths[output]) else {
+            showNotice(.init(kind: .error, message: "This library image is unavailable. Check its location in Finder."))
+            return
+        }
+        let source = ReferenceImage(localURL: URL(fileURLWithPath: record.localPaths[output]))
+        let original = ImageChat.models.first { $0.matches(modelID: record.model) }
+        let fallback = ImageChat.models.first { $0.id == draft.selectedPresetID }
+        let preset = original ?? fallback ?? .seedreamV55
+        var previous = draft
+        previous.prompt = promptInput.text
+        previousForgeDraft = previous
+        draft = ImageChat(presetID: preset.id, source: source).draft
+        libraryEditID = source.id
+        promptInput.text = ""
+        selection = .create
+    }
+
+    func restoreForgeDraft() {
+        guard let previousForgeDraft else { return }
+        draft = previousForgeDraft
+        promptInput.text = previousForgeDraft.prompt
+        self.previousForgeDraft = nil
+        libraryEditID = nil
+    }
+
     func addReferenceFiles(_ urls: [URL]) {
         guard let capability = draft.selectedPreset?.capabilities.referenceImages else { return }
         let previousCount = draft.referenceImages.count
-        let existing = Set(draft.referenceImages.map(\.value))
+        var existing = Set(draft.referenceImages.map(\.value))
         let valid = urls.filter {
-            ReferenceImage.supportedExtensions.contains($0.pathExtension.lowercased()) && !existing.contains($0.path)
+            ReferenceImage.isAvailable($0.path) && existing.insert($0.path).inserted
         }
         let remaining = max(0, capability.maximumCount - draft.referenceImages.count)
         draft.referenceImages.append(contentsOf: valid.prefix(remaining).map(ReferenceImage.init(localURL:)))
@@ -127,83 +360,92 @@ final class VisualForgeModel: ObservableObject {
     func removeReferenceImage(_ id: UUID) {
         let previousCount = draft.referenceImages.count
         draft.referenceImages.removeAll { $0.id == id }
+        if draft.layer?.sourceID == id { draft.layer = nil }
         normalizeReferenceRoute(previousCount: previousCount)
         normalizeTransparentBackground()
+    }
+
+    func saveMarkup(_ data: Data, for sourceName: String) async throws -> ReferenceImage {
+        let url = try await library.saveMarkedReference(pngData: data, sourceName: sourceName,
+                                                       outputFolderPath: settings.outputFolder)
+        return ReferenceImage(localURL: url)
     }
 
     func replaceReferenceImageWithMarkedCopy(
         _ id: UUID,
         pngData: Data,
-        sourceName: String
+        sourceName: String, layer: String = ""
     ) async throws {
         guard draft.referenceImages.contains(where: { $0.id == id }) else {
             throw ForgeError.referenceImageUnavailable
         }
-        let fileURL = try await library.saveMarkedReference(
-            pngData: pngData,
-            sourceName: sourceName,
-            outputFolderPath: settings.outputFolder
-        )
+        let saved = try await saveMarkup(pngData, for: sourceName)
         guard let index = draft.referenceImages.firstIndex(where: { $0.id == id }) else {
             throw ForgeError.referenceImageUnavailable
         }
-        draft.referenceImages[index] = ReferenceImage(localURL: fileURL)
+        if !layer.isEmpty {
+            guard index == 0, draft.selectedPreset?.studio?.layerKeys().contains(layer) == true else {
+                throw ForgeError.referenceImageUnavailable
+            }
+            draft.layer = EditLayer(sourceID: id, key: layer, file: saved)
+            return
+        }
+        draft.referenceImages[index] = saved
+        if libraryEditID == id { libraryEditID = draft.referenceImages[index].id }
+        if draft.layer?.sourceID == id { draft.layer = nil }
         normalizeTransparentBackground()
         showNotice(.init(kind: .success, message: "Marked reference added to the edit stack."))
     }
 
-    func setOutputFormat(_ value: String) {
-        draft.outputFormat = value
-        if value != "png", draft.background == "transparent" {
-            draft.background = "opaque"
+    @discardableResult
+    func generate(upscale: GenerationRequest? = nil, conversation: ImageChat? = nil,
+                  character: CharacterProfile? = nil, characterEdit: GenerationDraft? = nil) -> UUID? {
+        if let conversation, generations.contains(where: { $0.conversationID == conversation.id && $0.status.isActive }) {
+            return nil
         }
-    }
-
-    func setBackground(_ value: String) {
-        if value == "transparent" {
-            guard draft.referenceImages.count == 1,
-                  draft.referenceImages[0].canBeTransparentPNGReference else { return }
-            draft.outputFormat = "png"
-        }
-        draft.background = value
-    }
-
-    func generate() {
-        guard !isGenerating else { return }
         do {
-            guard let apiKey = try KeychainStore.readAPIKey(), !apiKey.isEmpty else {
+            guard let apiKey = try readKey(), !apiKey.isEmpty else {
                 throw ForgeError.missingAPIKey
             }
             var submittedDraft = draft
             submittedDraft.prompt = promptInput.text
-            let request = try submittedDraft.request()
-            var record = GenerationRecord(request: request, provider: settings.providerName)
-            record.status = .submitting
-            generations.insert(record, at: 0)
-            currentGenerationID = record.id
-            persistLibrary()
-
-            let configuration = settings
-            let task = Task { [weak self] in
-                guard let self else { return }
-                await self.runGeneration(
-                    recordID: record.id,
-                    request: request,
-                    configuration: configuration,
-                    apiKey: apiKey
-                )
+            let request: GenerationRequest
+            if let character {
+                if let characterEdit {
+                    request = try character.editRequest(characterEdit)
+                } else {
+                    request = try character.request(records: generations)
+                }
+            } else {
+                request = try conversation?.request(message: chatInput.text) ?? upscale ?? submittedDraft.request()
             }
-            activeTasks[record.id] = task
+            var record = GenerationRecord(request: request, provider: settings.providerName)
+            record.characterID = character?.id
+            record.characterName = character?.title
+            record.characterFolder = character.map { $0.folderName(in: generations) }
+            record.characterStep = character?.step
+            if character?.step == .sprites { record.spriteSheet = character?.sheetSettings }
+            if conversation == nil && character == nil && upscale == nil { libraryEditID = nil }
+            record.conversationID = conversation?.id
+            record.chatSettings = conversation?.currentSettings
+            if conversation != nil { chatInput.text = "" }
+            record.status = .queued
+            generations.insert(record, at: 0)
+            waiting.append(Job(id: record.id, request: request, configuration: settings, key: apiKey))
+            persistLibrary()
+            startNext()
+            if currentGenerationID != record.id {
+                showNotice(.init(kind: .info, message: "Added to queue · \(waiting.count) waiting"))
+            }
+            return record.id
         } catch {
             showNotice(.init(kind: .error, message: error.localizedDescription))
             if error as? ForgeError == .missingAPIKey { selection = .settings }
+            return nil
         }
     }
 
-    func cancelCurrentGeneration() {
-        guard let id = currentGenerationID else { return }
-        activeTasks[id]?.cancel()
-    }
+    func cancelCurrentGeneration() { running?.cancel() }
 
     func saveSettings(_ newSettings: ProviderConfiguration, apiKey: String) {
         guard
@@ -245,6 +487,7 @@ final class VisualForgeModel: ObservableObject {
     func clearAPIKey() {
         do {
             try KeychainStore.deleteAPIKey()
+            for id in waiting.map(\.id) { cancelJob(id) }
             hasAPIKey = false
             showNotice(.init(kind: .info, message: "Atlas Cloud key removed from Keychain."))
         } catch {
@@ -264,8 +507,12 @@ final class VisualForgeModel: ObservableObject {
                 restored.referenceImages = record.referenceImages ?? []
                 restored.resetAspectRatioForCurrentRoute()
             }
-            managedKeys = preset.capabilities.managedParameterKeys
-            if case .number(let value) = record.parameters["num_images"] {
+            managedKeys = preset.capabilities.managedParameterKeys.union(preset.studio?.managed ?? [])
+            if preset.studio != nil {
+                restored.studioOptions.restore(record.parameters)
+                restored.layer = record.layer
+            }
+            if case .number(let value) = record.parameters[preset.studio == nil ? "num_images" : "n"] {
                 restored.imageCount = Int(value)
             }
             if case .string(let value) = record.parameters["aspect_ratio"] {
@@ -312,6 +559,8 @@ final class VisualForgeModel: ObservableObject {
            let json = String(data: data, encoding: .utf8) {
             restored.advancedJSON = json
         }
+        previousForgeDraft = nil
+        libraryEditID = nil
         draft = restored
         promptInput.text = restored.prompt
         selection = .create
@@ -324,13 +573,41 @@ final class VisualForgeModel: ObservableObject {
             return
         }
 
+        let paths = Set(record.localPaths)
+        guard !jobs.contains(where: { job in
+            (job.referenceImages ?? []).contains { paths.contains($0.value) }
+        }) else {
+            showNotice(.init(kind: .info, message: "A pending generation uses this image. Finish or cancel it first."))
+            return
+        }
         Task { [weak self, library] in
             do {
                 let movedFileCount = try await library.moveFilesToTrash(for: record)
                 guard let self,
                       self.generations.contains(where: { $0.id == record.id }) else { return }
 
+                self.favorites.subtract(paths)
                 self.generations.removeAll { $0.id == record.id }
+                for reference in self.draft.referenceImages where record.localPaths.contains(reference.value) {
+                    self.removeReferenceImage(reference.id)
+                }
+                if var previous = self.previousForgeDraft, previous.referenceImages.contains(where: { record.localPaths.contains($0.value) }) {
+                    previous.referenceImages.removeAll { record.localPaths.contains($0.value) }
+                    if previous.activeLayer == nil { previous.layer = nil }
+                    if previous.referenceImages.isEmpty { previous.resetAspectRatioForCurrentRoute() }
+                    if !previous.canUseTransparentBackground && previous.background == "transparent" {
+                        previous.background = "opaque"
+                    }
+                    self.previousForgeDraft = previous
+                }
+                if let source = self.chat.source, record.localPaths.contains(source.value) {
+                    self.chat.source = nil
+                }
+                for id in Array(self.chatDrafts.keys) {
+                    if let source = self.chatDrafts[id]?.0.source, record.localPaths.contains(source.value) {
+                        self.chatDrafts[id]?.0.source = nil
+                    }
+                }
                 self.persistLibrary()
 
                 let message = movedFileCount == 0
@@ -365,11 +642,13 @@ final class VisualForgeModel: ObservableObject {
         apiKey: String
     ) async {
         defer {
-            activeTasks[recordID] = nil
-            if currentGenerationID == recordID { currentGenerationID = nil }
+            running = nil
+            currentGenerationID = nil
+            startNext()
         }
 
         do {
+            try Task.checkCancellation()
             let predictionID = try await client.submit(
                 request,
                 configuration: configuration.atlasConfiguration,
@@ -434,6 +713,11 @@ final class VisualForgeModel: ObservableObject {
                 $0.status = .complete
             }
             if let completed = generations.first(where: { $0.id == recordID }) {
+                if let id = completed.conversationID, let path = completed.primaryPath {
+                    let result = ReferenceImage(localURL: URL(fileURLWithPath: path))
+                    if chat.id == id { chat.source = result }
+                    else { chatDrafts[id]?.0.source = result }
+                }
                 try? await library.saveMetadata(for: completed)
             }
             showNotice(.init(kind: .success, message: "Image saved to your Visual Forge library."))
@@ -457,8 +741,7 @@ final class VisualForgeModel: ObservableObject {
     }
 
     private func normalizeTransparentBackground() {
-        if draft.background == "transparent",
-           (draft.referenceImages.count != 1 || !draft.referenceImages[0].canBeTransparentPNGReference) {
+        if draft.background == "transparent", !draft.canUseTransparentBackground {
             draft.background = "opaque"
         }
     }
@@ -472,13 +755,14 @@ final class VisualForgeModel: ObservableObject {
     }
 
     private func persistLibrary() {
+        guard libraryReady else { return }
         persistenceRevision += 1
         let revision = persistenceRevision
         let snapshot = generations
         Task { [library] in try? await library.save(snapshot, revision: revision) }
     }
 
-    private func showNotice(_ notice: ForgeNotice) {
+    func showNotice(_ notice: ForgeNotice) {
         noticeTask?.cancel()
         self.notice = notice
         noticeTask = Task { [weak self] in
@@ -486,5 +770,41 @@ final class VisualForgeModel: ObservableObject {
             guard !Task.isCancelled else { return }
             self?.notice = nil
         }
+    }
+}
+
+extension VisualForgeModel {
+    func copyImage(_ path: String, to board: NSPasteboard = .general) {
+        guard let image = NSImage(contentsOfFile: path), let data = image.tiffRepresentation else {
+            showNotice(.init(kind: .error, message: "Could not read the image."))
+            return
+        }
+        board.clearContents()
+        if !board.setData(data, forType: .tiff) {
+            showNotice(.init(kind: .error, message: "Could not copy the image."))
+        }
+    }
+
+    func pasteImages(from board: NSPasteboard = .general, directory: URL? = nil) {
+        if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty {
+            if !dropReferences(urls, into: selection) {
+                showNotice(.init(kind: .info, message: "Copy a supported image file first."))
+            }
+            return
+        }
+        guard let image = NSImage(pasteboard: board), let data = image.tiffRepresentation,
+              let png = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:]) else {
+            showNotice(.init(kind: .info, message: "Copy an image or screenshot first."))
+            return
+        }
+        do {
+            let folder = (directory ?? URL(fileURLWithPath: settings.outputFolder, isDirectory: true))
+                .appendingPathComponent("Pasted References", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent("Clipboard-\(UUID().uuidString).png")
+            try png.write(to: url, options: .atomic)
+            if !dropReferences([url], into: selection) { try? FileManager.default.removeItem(at: url) }
+        } catch { showNotice(.init(kind: .error, message: error.localizedDescription)) }
     }
 }

@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 struct CreateView: View {
     @EnvironmentObject private var model: VisualForgeModel
-    @State private var showsAdvanced = false
+    @State private var showsLibrary = false
     @State private var showsReferenceURLField = false
     @State private var referenceURL = ""
     @State private var referenceForMarkup: ReferenceImage?
@@ -23,6 +23,12 @@ struct CreateView: View {
                 .padding(.bottom, 26)
             }
             .scrollIndicators(.hidden)
+        }
+        .sheet(isPresented: $showsLibrary) {
+            if let capability = model.draft.selectedPreset?.capabilities.referenceImages {
+                LibraryReferencePicker(capability: capability)
+                    .environmentObject(model)
+            }
         }
         .sheet(item: $referenceForMarkup) { reference in
             ReferenceMarkupEditorView(reference: reference)
@@ -48,6 +54,12 @@ struct CreateView: View {
     private var configurationPanel: some View {
         VStack(alignment: .leading, spacing: 19) {
             blueprintHeader
+            if model.previousForgeDraft != nil {
+                Button { model.restoreForgeDraft() } label: {
+                    Label("Restore previous Forge draft", systemImage: "arrow.uturn.backward")
+                }.font(.caption).help("Replace this edit with your previous prompt, references and settings")
+            }
+            PromptPresets(input: model.promptInput)
             PromptEditorView(
                 input: model.promptInput,
                 recommendedWordLimit: model.draft.selectedPreset?.capabilities.promptRecommendedWordLimit,
@@ -59,7 +71,10 @@ struct CreateView: View {
             modelSelector
             if let preset = model.draft.selectedPreset {
                 presetOverview(preset)
-                presetControls(preset)
+                if let capability = preset.capabilities.referenceImages {
+                    referenceImageControls(capability)
+                }
+                PresetSettings(preset: preset, draft: $model.draft)
             } else {
                 customModelControls
             }
@@ -70,7 +85,7 @@ struct CreateView: View {
                 isCustomModel: model.draft.selectedPreset == nil,
                 validationMessage: model.draft.seedValidationMessage
             )
-            advancedControls
+            AdvancedSettings(draft: $model.draft)
             GenerationActionsView(promptInput: model.promptInput)
         }
         .forgePanel(padding: 20)
@@ -151,7 +166,7 @@ struct CreateView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 modelTag(preset.maker.uppercased(), color: ForgePalette.violet)
-                let outputCount = selectedOutputCount(for: preset)
+                let outputCount = model.draft.outputCount
                 modelTag("\(outputCount) \(outputCount == 1 ? "IMAGE" : "IMAGES")", color: ForgePalette.electricBlue)
                 modelTag(preset.resolutionSummary, color: ForgePalette.gold)
                 modelTag(model.draft.isEditing ? "EDIT" : "TEXT", color: model.draft.isEditing ? ForgePalette.ember : ForgePalette.success)
@@ -179,248 +194,6 @@ struct CreateView: View {
         )
     }
 
-    private func presetControls(_ preset: ImageModelPreset) -> some View {
-        let selectedSize = preset.capabilities.sizeOptions.first { $0.apiValue == model.draft.size }
-            ?? preset.capabilities.sizeOptions.first
-        let aspectRatioOptions = model.draft.routedAspectRatioOptions
-        let selectedAspectRatio = aspectRatioOptions.first { $0.value == model.draft.aspectRatio }
-            ?? aspectRatioOptions.first
-        return VStack(alignment: .leading, spacing: 17) {
-            if let imageCapability = preset.capabilities.referenceImages {
-                referenceImageControls(imageCapability)
-            }
-
-            if !preset.capabilities.imageCountOptions.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForgeFieldLabel(title: "Number of images", detail: "Each image is billed separately")
-                    Picker("Number of images", selection: $model.draft.imageCount) {
-                        ForEach(preset.capabilities.imageCountOptions, id: \.self) { count in
-                            Text("\(count)").tag(count)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                }
-            }
-
-            if let selectedAspectRatio {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForgeFieldLabel(
-                        title: "Aspect ratio",
-                        detail: "\(aspectRatioOptions.count) documented ratios"
-                    )
-                    Menu {
-                        ForEach(aspectRatioOptions) { choice in
-                            Button {
-                                model.draft.aspectRatio = choice.value
-                            } label: {
-                                let label = "\(choice.title) · \(choice.detail)"
-                                if model.draft.aspectRatio == choice.value {
-                                    Label(label, systemImage: "checkmark")
-                                } else {
-                                    Text(label)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 12) {
-                            aspectRatioIcon(selectedAspectRatio.value)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(selectedAspectRatio.title)
-                                    .font(.system(size: 13, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(ForgePalette.text)
-                                Text(selectedAspectRatio.detail)
-                                    .font(.system(size: 10, design: .rounded))
-                                    .foregroundStyle(ForgePalette.muted)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(ForgePalette.muted)
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(height: 50)
-                        .background(Color.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(ForgePalette.line, lineWidth: 1)
-                        )
-                    }
-                    .menuStyle(.borderlessButton)
-                    .buttonStyle(.plain)
-                }
-            }
-
-            if !preset.capabilities.resolutionOptions.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForgeFieldLabel(title: "Resolution", detail: resolutionDetail(preset))
-                    Picker("Resolution", selection: $model.draft.resolution) {
-                        ForEach(preset.capabilities.resolutionOptions) { choice in
-                            Text(choice.title).tag(choice.value)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                }
-            }
-
-            if !preset.capabilities.qualityOptions.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForgeFieldLabel(title: "Quality", detail: qualityDetail(preset))
-                    Picker("Quality", selection: $model.draft.quality) {
-                        ForEach(preset.capabilities.qualityOptions) { choice in
-                            Text(choice.title).tag(choice.value)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                }
-            }
-
-            if let pricing = pricingSummary(preset) {
-                Label(pricing, systemImage: "dollarsign.circle.fill")
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-                    .foregroundStyle(ForgePalette.gold)
-            }
-
-            if let selectedSize {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForgeFieldLabel(title: "Output size", detail: "13 supported canvases")
-                    Menu {
-                        ForEach(preset.capabilities.sizeOptions) { option in
-                            Button {
-                                model.draft.size = option.apiValue
-                            } label: {
-                                let text = "\(option.dimensionsLabel) · \(option.orientation) · \(option.billingTier)"
-                                if model.draft.size == option.apiValue {
-                                    Label(text, systemImage: "checkmark")
-                                } else {
-                                    Text(text)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 12) {
-                            sizeIcon(selectedSize)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(selectedSize.dimensionsLabel)
-                                    .font(.system(size: 13, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(ForgePalette.text)
-                                Text("\(selectedSize.orientation) · \(selectedSize.megapixelsLabel)")
-                                    .font(.system(size: 10, design: .rounded))
-                                    .foregroundStyle(ForgePalette.muted)
-                            }
-                            Spacer()
-                            Text(selectedSize.billingTier.uppercased())
-                                .font(.system(size: 9, weight: .heavy, design: .rounded))
-                                .foregroundStyle(selectedSize.billingTier == "2K tier" ? ForgePalette.gold : ForgePalette.electricBlue)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(ForgePalette.muted)
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(height: 50)
-                        .background(Color.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(ForgePalette.line, lineWidth: 1)
-                        )
-                    }
-                    .menuStyle(.borderlessButton)
-                    .buttonStyle(.plain)
-                }
-            }
-
-            if !preset.capabilities.outputFormats.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForgeFieldLabel(title: "Output format", detail: outputFormatDetail(preset))
-                    Picker("Output format", selection: outputFormatBinding) {
-                        ForEach(preset.capabilities.outputFormats) { choice in
-                            Text(choice.title).tag(choice.value)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                }
-            }
-
-            if let imageCapability = preset.capabilities.referenceImages,
-               !model.draft.referenceImages.isEmpty,
-               !imageCapability.backgroundOptions.isEmpty {
-                backgroundControls(imageCapability)
-            }
-
-            if !preset.capabilities.thinkingOptions.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForgeFieldLabel(title: "Deep thinking", detail: thinkingDetail(preset))
-                    Picker("Deep thinking", selection: $model.draft.thinking) {
-                        ForEach(preset.capabilities.thinkingOptions) { choice in
-                            Text(choice.title).tag(choice.value)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                }
-            }
-
-            if !preset.capabilities.promptOptimizationModes.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForgeFieldLabel(title: "Prompt optimization", detail: optimizationDetail(preset))
-                    Picker("Prompt optimization", selection: $model.draft.promptOptimizationMode) {
-                        ForEach(preset.capabilities.promptOptimizationModes) { choice in
-                            Text(choice.title).tag(choice.value)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                }
-            }
-
-            if preset.capabilities.supportsBase64Output {
-                HStack(alignment: .center, spacing: 14) {
-                    Image(systemName: "textformat.abc")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(ForgePalette.electricBlue)
-                        .frame(width: 22)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Return image as Base64")
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
-                            .foregroundStyle(ForgePalette.text)
-                        Text("Visual Forge decodes it and stores the same local image file.")
-                            .font(.system(size: 10, design: .rounded))
-                            .foregroundStyle(ForgePalette.muted)
-                    }
-                    Spacer()
-                    Toggle("", isOn: $model.draft.enableBase64Output)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .tint(ForgePalette.ember)
-                }
-                .padding(12)
-                .background(Color.black.opacity(0.17), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(ForgePalette.line, lineWidth: 1)
-                )
-            }
-
-            if preset.capabilities.supportsNegativePrompt {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForgeFieldLabel(title: "Negative prompt", detail: "optional")
-                    TextField("Artifacts, blur, unwanted details…", text: $model.draft.negativePrompt)
-                        .forgeField()
-                }
-            }
-
-            if !preset.capabilities.thinkingOptions.isEmpty
-                || !preset.capabilities.promptOptimizationModes.isEmpty {
-                Label(speedSummary, systemImage: "speedometer")
-                    .font(.system(size: 10, weight: .medium, design: .rounded))
-                    .foregroundStyle(ForgePalette.muted)
-            }
-        }
-    }
-
     private func referenceImageControls(_ capability: ReferenceImageCapability) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             ForgeFieldLabel(
@@ -444,7 +217,6 @@ struct CreateView: View {
                         }
                         Spacer()
                     }
-                    referenceAddButtons(capability)
                 }
                 .padding(12)
                 .background(Color.black.opacity(0.17), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
@@ -491,11 +263,6 @@ struct CreateView: View {
                         .font(.system(size: 9, weight: .medium, design: .rounded))
                         .foregroundStyle(ForgePalette.muted)
                     Spacer()
-                    Button("Add URL") { showsReferenceURLField.toggle() }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(ForgePalette.electricBlue)
-                        .disabled(model.draft.referenceImages.count >= capability.maximumCount)
                 }
 
                 Label("Use the pencil on a reference to mark exact edit regions.", systemImage: "pencil.tip.crop.circle")
@@ -509,6 +276,13 @@ struct CreateView: View {
                 }
             }
 
+            referenceAddButtons(capability)
+            HStack {
+                Button("Paste Image") { model.pasteImages() }
+                    .disabled(model.draft.referenceImages.count >= capability.maximumCount)
+                Text("Drop files or ⌘V · Drag to reorder · Space to preview")
+                    .font(.caption2).foregroundStyle(ForgePalette.muted)
+            }
             if showsReferenceURLField {
                 HStack(spacing: 8) {
                     TextField("https://example.com/reference.png", text: $referenceURL)
@@ -525,27 +299,27 @@ struct CreateView: View {
                 .font(.system(size: 9, design: .rounded))
                 .foregroundStyle(ForgePalette.muted.opacity(0.82))
                 .lineSpacing(2)
-        }
+        }.referenceTarget()
     }
 
     private func referenceAddButtons(_ capability: ReferenceImageCapability) -> some View {
-        HStack(spacing: 9) {
-            Button {
-                chooseReferenceImages()
-            } label: {
-                Label("Choose files…", systemImage: "folder.fill")
+        HStack(spacing: 8) {
+            Button { showsLibrary = true } label: {
+                Label("Library…", systemImage: "photo.stack")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(SecondaryForgeButtonStyle())
-            Button {
-                showsReferenceURLField.toggle()
-            } label: {
-                Label("Add URL", systemImage: "link")
+            .help("Choose reference images from your Visual Forge library")
+            Button { chooseReferenceImages() } label: {
+                Label("Files…", systemImage: "folder")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(SecondaryForgeButtonStyle())
-            .disabled(model.draft.referenceImages.count >= capability.maximumCount)
+            Button { showsReferenceURLField.toggle() } label: {
+                Label("URL", systemImage: "link")
+                    .frame(maxWidth: .infinity)
+            }
         }
+        .buttonStyle(SecondaryForgeButtonStyle())
+        .disabled(model.draft.referenceImages.count >= capability.maximumCount)
     }
 
     private func referenceImageTile(
@@ -613,47 +387,8 @@ struct CreateView: View {
             .padding(4)
             .help("Mark up \(reference.displayName)")
         }
+        .reorderReference(reference, index: index, move: model.moveReference)
         .help(reference.displayName)
-    }
-
-    private func backgroundControls(_ capability: ReferenceImageCapability) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForgeFieldLabel(title: "Background", detail: backgroundDetail(capability))
-            HStack(spacing: 7) {
-                ForEach(capability.backgroundOptions) { choice in
-                    let unavailable = choice.value == "transparent" && !canUseTransparentBackground
-                    Button {
-                        model.setBackground(choice.value)
-                    } label: {
-                        VStack(spacing: 3) {
-                            Text(choice.title)
-                                .font(.system(size: 11, weight: .bold, design: .rounded))
-                            Text(choice.detail)
-                                .font(.system(size: 9, design: .rounded))
-                        }
-                        .foregroundStyle(model.draft.background == choice.value ? ForgePalette.text : ForgePalette.muted)
-                        .frame(maxWidth: .infinity, minHeight: 43)
-                        .background(
-                            model.draft.background == choice.value
-                                ? ForgePalette.violet.opacity(0.17)
-                                : Color.black.opacity(0.16),
-                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .stroke(model.draft.background == choice.value ? ForgePalette.violet.opacity(0.48) : ForgePalette.line)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(unavailable)
-                    .opacity(unavailable ? 0.42 : 1)
-                }
-            }
-            Text("Transparent output requires exactly one PNG reference with an alpha channel; selecting it forces PNG output.")
-                .font(.system(size: 9, design: .rounded))
-                .foregroundStyle(ForgePalette.muted.opacity(0.82))
-                .lineSpacing(2)
-        }
     }
 
     private var customModelControls: some View {
@@ -720,42 +455,16 @@ struct CreateView: View {
         }
     }
 
-    private var advancedControls: some View {
-        DisclosureGroup(isExpanded: $showsAdvanced) {
-            VStack(alignment: .leading, spacing: 7) {
-                Text("Merged into the request. Named controls above take precedence over matching JSON keys.")
-                    .font(.system(size: 10, design: .rounded))
-                    .foregroundStyle(ForgePalette.muted)
-                TextEditor(text: $model.draft.advancedJSON)
-                    .font(.system(size: 11, weight: .regular, design: .monospaced))
-                    .foregroundStyle(ForgePalette.text.opacity(0.9))
-                    .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .frame(height: 88)
-                    .background(Color.black.opacity(0.24), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .stroke(ForgePalette.line, lineWidth: 1)
-                    )
-            }
-            .padding(.top, 8)
-        } label: {
-            Label("Additional JSON", systemImage: "curlybraces")
-                .font(.system(size: 12, weight: .semibold, design: .rounded))
-                .foregroundStyle(ForgePalette.muted)
-        }
-    }
-
     private var previewPanel: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack {
-                Label("Cooling table", systemImage: "photo.fill")
+                Label(model.libraryEditPath != nil && !model.isGenerating ? "Editing source" : "Cooling table", systemImage: "photo.fill")
                     .font(.system(size: 15, weight: .bold, design: .rounded))
                     .foregroundStyle(ForgePalette.text)
                 Spacer()
                 if let status = model.currentGeneration?.status {
                     StatusPill(status: status)
-                } else if let latest = model.latestCompletedGeneration {
+                } else if model.libraryEditPath == nil, let latest = model.latestCompletedGeneration {
                     Text(latest.createdAt, style: .relative)
                         .font(.system(size: 10, weight: .medium, design: .rounded))
                         .foregroundStyle(ForgePalette.muted)
@@ -771,11 +480,15 @@ struct CreateView: View {
 
                 if let current = model.currentGeneration {
                     ForgeProgressStage(record: current)
+                } else if let path = model.libraryEditPath {
+                    CachedLocalImage(path: path, maximumPixelSize: 2048)
+                        .scaledToFit()
+                        .padding(18).inspectImage(path)
                 } else if let record = model.latestCompletedGeneration,
                           let path = record.primaryPath {
                     CachedLocalImage(path: path, maximumPixelSize: 2_048)
                         .scaledToFit()
-                        .padding(18)
+                        .padding(18).outputActions(path)
                         .overlay(alignment: .bottomLeading) {
                             imageCaption(record)
                                 .padding(16)
@@ -790,7 +503,7 @@ struct CreateView: View {
                     .stroke(ForgePalette.line, lineWidth: 1)
             )
 
-            if let record = model.latestCompletedGeneration, !model.isGenerating {
+            if let record = model.latestCompletedGeneration, !model.isGenerating, model.libraryEditPath == nil {
                 SeedInformationView(record: record)
             }
             recentStrip
@@ -824,7 +537,8 @@ struct CreateView: View {
                 ForEach(recent) { record in
                     if let path = record.primaryPath {
                         Button {
-                            model.reforge(record)
+                            if record.model == UpscaleOptions.model { model.selection = .library }
+                            else { model.reforge(record) }
                         } label: {
                             CachedLocalImage(path: path, maximumPixelSize: 128)
                                 .scaledToFill()
@@ -836,7 +550,7 @@ struct CreateView: View {
                                 )
                         }
                         .buttonStyle(.plain)
-                        .help("Reuse prompt")
+                        .help(record.model == UpscaleOptions.model ? "Open library" : "Reuse prompt")
                     }
                 }
                 Spacer()
@@ -864,84 +578,18 @@ struct CreateView: View {
         .frame(maxWidth: 310, alignment: .leading)
     }
 
-    private var outputFormatBinding: Binding<String> {
-        Binding(
-            get: { model.draft.outputFormat },
-            set: { model.setOutputFormat($0) }
-        )
-    }
-
-    private var canUseTransparentBackground: Bool {
-        model.draft.referenceImages.count == 1
-            && model.draft.referenceImages[0].canBeTransparentPNGReference
-    }
-
-    private func selectedOutputCount(for preset: ImageModelPreset) -> Int {
-        if preset.capabilities.imageCountOptions.contains(model.draft.imageCount) {
-            return model.draft.imageCount
-        }
-        return preset.capabilities.defaultImageCount ?? preset.outputCount
-    }
-
-    private func resolutionDetail(_ preset: ImageModelPreset) -> String {
-        preset.capabilities.resolutionOptions.first { $0.value == model.draft.resolution }?.detail ?? ""
-    }
-
-    private func qualityDetail(_ preset: ImageModelPreset) -> String {
-        preset.capabilities.qualityOptions.first { $0.value == model.draft.quality }?.detail ?? ""
-    }
-
-    private func pricingSummary(_ preset: ImageModelPreset) -> String? {
-        guard let tier = preset.capabilities.price(
-            resolution: model.draft.resolution,
-            quality: model.draft.quality
-        ) else { return nil }
-        let count = selectedOutputCount(for: preset)
-        let total = String(format: "$%.2f", Double(tier.centsPerImage * count) / 100)
-        return "\(tier.priceLabel) per image · \(total) total for \(count) image\(count == 1 ? "" : "s")"
-    }
-
-    private func outputFormatDetail(_ preset: ImageModelPreset) -> String {
-        preset.capabilities.outputFormats.first { $0.value == model.draft.outputFormat }?.detail ?? ""
-    }
-
-    private func thinkingDetail(_ preset: ImageModelPreset) -> String {
-        preset.capabilities.thinkingOptions.first { $0.value == model.draft.thinking }?.detail ?? ""
-    }
-
-    private func optimizationDetail(_ preset: ImageModelPreset) -> String {
-        preset.capabilities.promptOptimizationModes.first { $0.value == model.draft.promptOptimizationMode }?.detail ?? ""
-    }
-
-    private func backgroundDetail(_ capability: ReferenceImageCapability) -> String {
-        capability.backgroundOptions.first { $0.value == model.draft.background }?.detail ?? ""
-    }
-
     private func referenceCostSummary(_ capability: ReferenceImageCapability) -> String {
         let count = model.draft.referenceImages.count
         switch capability.billing {
+        case .variable: return "Pricing varies by output"
+        case .perEdit(let price):
+            return "\(price) per edit"
         case .firstIncluded(let additional):
             if count == 1 { return "First reference has no extra input fee" }
             return "\(count) references · \(count - 1) additional at \(additional)"
         case .each(let price):
             let label = count == 1 ? "reference" : "references"
             return "\(count) \(label) · \(price) each input"
-        }
-    }
-
-    private var speedSummary: String {
-        if model.draft.isEditing, model.draft.thinking == "disabled" {
-            return "Deep thinking is off; Atlas notes that editing latency is largely unaffected."
-        }
-        switch (model.draft.thinking, model.draft.promptOptimizationMode) {
-        case ("disabled", "fast"):
-            return "Fastest documented combination; billing is unchanged."
-        case ("disabled", _):
-            return "Deep thinking is skipped for faster text-to-image generation."
-        case (_, "fast"):
-            return "Fast optimization is selected, but deep thinking still dominates latency."
-        default:
-            return "Quality-first prompt optimization; expect a longer generation."
         }
     }
 
@@ -978,31 +626,6 @@ struct CreateView: View {
             .padding(.vertical, 4)
             .background(color.opacity(0.10), in: Capsule())
             .overlay(Capsule().stroke(color.opacity(0.20), lineWidth: 1))
-    }
-
-    private func sizeIcon(_ option: ImageSizeOption) -> some View {
-        let ratio = CGFloat(option.width) / CGFloat(option.height)
-        let size = ratio >= 1
-            ? CGSize(width: 27, height: max(12, 27 / ratio))
-            : CGSize(width: max(12, 27 * ratio), height: 27)
-        return RoundedRectangle(cornerRadius: 3, style: .continuous)
-            .stroke(ForgePalette.violet, lineWidth: 1.5)
-            .frame(width: size.width, height: size.height)
-            .frame(width: 30, height: 30)
-    }
-
-    private func aspectRatioIcon(_ value: String) -> some View {
-        let components = value.split(separator: ":")
-        let width = components.first.flatMap { Double(String($0)) } ?? 1
-        let height = components.dropFirst().first.flatMap { Double(String($0)) } ?? 1
-        let ratio = width / max(height, 0.01)
-        let size = ratio >= 1
-            ? CGSize(width: 28, height: max(10, 28 / ratio))
-            : CGSize(width: max(10, 28 * ratio), height: 28)
-        return RoundedRectangle(cornerRadius: 3, style: .continuous)
-            .stroke(ForgePalette.violet, lineWidth: 1.5)
-            .frame(width: size.width, height: size.height)
-            .frame(width: 30, height: 30)
     }
 
     @ViewBuilder
@@ -1120,7 +743,7 @@ private struct GenerationActionsView: View {
                 Button {
                     model.cancelCurrentGeneration()
                 } label: {
-                    Label("Cancel", systemImage: "xmark")
+                    Label("Cancel active", systemImage: "xmark")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(SecondaryForgeButtonStyle())
@@ -1130,14 +753,14 @@ private struct GenerationActionsView: View {
             } label: {
                 HStack(spacing: 9) {
                     Image(systemName: model.isGenerating ? "flame.fill" : "sparkles")
-                    Text(model.isGenerating ? "Forging…" : (model.draft.isEditing ? "Forge edit" : "Forge image"))
+                    Text(model.queueing ? "Add to queue" : (model.draft.isEditing ? "Forge edit" : "Forge image"))
                 }
                 .frame(maxWidth: .infinity)
             }
             .buttonStyle(PrimaryForgeButtonStyle())
             .keyboardShortcut(.return, modifiers: [.command])
-            .disabled(model.isGenerating || promptIsEmpty || model.draft.seedValidationMessage != nil)
-            .opacity(model.isGenerating || promptIsEmpty || model.draft.seedValidationMessage != nil ? 0.55 : 1)
+            .disabled(promptIsEmpty || model.draft.seedValidationMessage != nil)
+            .opacity(promptIsEmpty || model.draft.seedValidationMessage != nil ? 0.55 : 1)
         }
     }
 }

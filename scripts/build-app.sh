@@ -25,6 +25,7 @@ mkdir -p "$BUILD_ROOT" "$MACOS" "$RESOURCES" "$ICONSET"
 
 cp "$BINARY_DIR/VisualForge" "$MACOS/VisualForge"
 cp "$PROJECT_DIR/Packaging/Info.plist" "$CONTENTS/Info.plist"
+cp "$SCRIPT_DIR/visualforge_mcp.py" "$RESOURCES/visualforge_mcp.py"
 
 for spec in \
     "16 icon_16x16.png" \

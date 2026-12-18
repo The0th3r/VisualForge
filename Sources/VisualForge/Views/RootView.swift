@@ -15,6 +15,8 @@ struct RootView: View {
                 Group {
                     switch model.selection {
                     case .create: CreateView()
+                    case .chat: ChatView()
+                    case .characters: CharactersView()
                     case .library: LibraryView()
                     case .settings: SettingsView()
                     }
@@ -31,10 +33,23 @@ struct RootView: View {
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.84), value: model.notice)
         .background(ForgePalette.void)
+        .sheet(item: $model.exportReview) { record in
+            if let profile = model.characters.first(where: { $0.id == record.characterID }) {
+                MarinaraExportView(profile: Binding(get: {
+                    model.characters.first { $0.id == record.characterID } ?? profile
+                }, set: { edited in
+                    if let i = model.characters.firstIndex(where: { $0.id == edited.id }) {
+                        model.characters[i] = edited
+                    }
+                }), record: record)
+            }
+        }
     }
 }
 
 private struct ForgeSidebar: View {
+    @State private var dropSection: AppSection?
+    @State private var showQueue = false
     @EnvironmentObject private var model: VisualForgeModel
 
     var body: some View {
@@ -97,11 +112,32 @@ private struct ForgeSidebar: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .overlay(RoundedRectangle(cornerRadius: 11).stroke(dropSection == section ? ForgePalette.ember : .clear, lineWidth: 2))
+                    .dropDestination(for: URL.self) { urls, _ in
+                        model.dropReferences(urls, into: section)
+                    } isTargeted: { hovering in
+                        if section == .create || section == .characters {
+                            if hovering { dropSection = section } else if dropSection == section { dropSection = nil }
+                        }
+                    }
                 }
             }
             .padding(.horizontal, 12)
 
             Spacer()
+
+            Button { showQueue.toggle() } label: {
+                HStack {
+                    Label(model.queuePaused ? "Queue paused" : "Queue", systemImage: "list.bullet.rectangle")
+                    Spacer()
+                    Text("\(model.jobs.count)").monospacedDigit()
+                }
+            }
+            .buttonStyle(SecondaryForgeButtonStyle())
+            .padding(.horizontal, 12).padding(.bottom, 10)
+            .popover(isPresented: $showQueue, arrowEdge: .trailing) {
+                QueuePanel().environmentObject(model)
+            }
 
             if let current = model.currentGeneration {
                 VStack(alignment: .leading, spacing: 10) {
@@ -171,5 +207,46 @@ private struct ForgeNoticeView: View {
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().stroke(color.opacity(0.35), lineWidth: 1))
         .shadow(color: .black.opacity(0.36), radius: 18, y: 8)
+    }
+}
+
+private struct QueuePanel: View {
+    @EnvironmentObject private var model: VisualForgeModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Generation queue").font(.headline)
+                Spacer()
+                Button(model.queuePaused ? "Resume" : "Pause queue") { model.toggleQueue() }
+            }
+            Text(model.queuePaused ? "Paused after the current job. Resume to submit waiting requests." :
+                    "One request at a time. Keep Visual Forge open. Each submission may incur charges.")
+                .font(.caption).foregroundStyle(.secondary)
+            if model.jobs.isEmpty {
+                Label("No pending requests", systemImage: "checkmark.circle")
+            } else {
+                ScrollView {
+                    VStack(spacing: 10) {
+                        ForEach(model.jobs) { job in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(job.characterName ?? ImageModelCatalog.preset(id: job.model)?.displayName ?? job.model)
+                                        .font(.headline).lineLimit(1)
+                                    Text(job.prompt).lineLimit(2).help(job.prompt)
+                                    StatusPill(status: job.status)
+                                }
+                                Spacer()
+                                Button(job.status == .queued ? "Remove" : "Cancel") { model.cancelJob(job.id) }
+                                    .disabled(job.status == .saving)
+                            }
+                            Divider()
+                        }
+                    }
+                }.frame(maxHeight: 300)
+                Text("Cancelling a submitted job stops local tracking. The provider may still bill it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(18).frame(width: 380)
     }
 }

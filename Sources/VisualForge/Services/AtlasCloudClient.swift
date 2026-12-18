@@ -13,7 +13,12 @@ actor AtlasCloudClient {
         apiKey: String
     ) async throws -> String {
         let url = try endpoint(baseURL: configuration.baseURL, path: configuration.generationPath)
-        let payload = try Self.payload(for: generation)
+        var uploaded: String?
+        if generation.model == UpscaleOptions.model, let source = generation.referenceImages.first {
+            uploaded = try await upload(source, configuration: configuration, apiKey: apiKey)
+            try Task.checkCancellation()
+        }
+        let payload = try Self.payload(for: generation, uploaded: uploaded)
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -26,7 +31,29 @@ actor AtlasCloudClient {
         return try Self.decodeSubmission(data: data)
     }
 
-    static func payload(for generation: GenerationRequest) throws -> [String: Any] {
+    private func upload(_ source: ReferenceImage, configuration: AtlasConfiguration, apiKey: String) async throws -> String {
+        let file = URL(fileURLWithPath: source.value)
+        let data = try Data(contentsOf: file)
+        let boundary = "VisualForge-\(UUID().uuidString)"
+        var request = URLRequest(url: try endpoint(baseURL: configuration.baseURL, path: "/api/v1/model/uploadMedia"))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        let ext = source.fileExtension
+        guard ReferenceImage.supportedExtensions.contains(ext) else { throw ForgeError.unsupportedReferenceImage(source.displayName) }
+        var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"input.\(ext)\"\r\nContent-Type: \(ReferenceImage.mimeType(for: ext))\r\n\r\n".utf8)
+        body.append(data)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        request.httpBody = body
+        let response = try await perform(request)
+        guard let root = try JSONSerialization.jsonObject(with: response) as? [String: Any],
+              let url = (root["data"] as? [String: Any])?["url"] as? String ?? root["url"] as? String else {
+            throw ForgeError.invalidResponse
+        }
+        return try ReferenceImage.validatedRemoteURL(url).absoluteString
+    }
+
+    static func payload(for generation: GenerationRequest, uploaded: String? = nil) throws -> [String: Any] {
         var payload: [String: Any] = [
             "model": generation.model,
             "prompt": generation.prompt
@@ -34,9 +61,33 @@ actor AtlasCloudClient {
         for (key, value) in generation.parameters {
             payload[key] = value.foundationValue
         }
+        if generation.model == UpscaleOptions.model, generation.referenceImageParameter == "image" {
+            guard let uploaded else { throw ForgeError.referenceImageUnavailable }
+            payload.removeValue(forKey: "prompt")
+            payload["image"] = uploaded
+            return payload
+        }
+        if let layer = generation.layer {
+            guard layer.sourceID == generation.referenceImages.first?.id,
+                  ImageModelCatalog.preset(id: generation.model)?.studio?.layerKeys().contains(layer.key) == true else {
+                throw ForgeError.referenceImageUnavailable
+            }
+            payload[layer.key] = try layer.file.apiValue()
+        }
         if !generation.referenceImages.isEmpty,
            let parameter = generation.referenceImageParameter {
-            payload[parameter] = try generation.referenceImages.map { try $0.apiValue() }
+            payload[parameter] = try generation.referenceImages.map { reference in
+                if generation.model == StudioModel.nano.preset.capabilities.referenceImages?.editModelID,
+                   reference.source == .localFile {
+                    let file = URL(fileURLWithPath: reference.value)
+                    guard ["png", "jpg", "jpeg", "webp", "heic", "heif"].contains(reference.fileExtension),
+                          let bytes = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                          bytes <= 7 * 1024 * 1024 else {
+                        throw ForgeError.invalidOption("Nano Banana requires PNG, JPEG, WebP, HEIC or HEIF up to 7 MB each.")
+                    }
+                }
+                return try reference.apiValue()
+            }
         }
         return payload
     }

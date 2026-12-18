@@ -6,6 +6,8 @@ struct ReferenceMarkupEditorView: View {
     @Environment(\.dismiss) private var dismiss
 
     let reference: ReferenceImage
+    var characterLayers: [String]? = nil
+    var saveCharacterEdit: ((Data, String) async throws -> Void)? = nil
 
     @State private var sourceImage: NSImage?
     @State private var marks: [ImageMark] = []
@@ -19,6 +21,13 @@ struct ReferenceMarkupEditorView: View {
     @State private var loadError: String?
     @State private var saveError: String?
     @State private var isSaving = false
+    @State private var layer = ""
+    private var masking: Bool { layer == "mask" || layer == "mask_image" }
+    private var layerKeys: [String] {
+        if let characterLayers { return characterLayers }
+        guard model.draft.referenceImages.first?.id == reference.id else { return [] }
+        return model.draft.selectedPreset?.studio?.layerKeys() ?? []
+    }
 
     var body: some View {
         ZStack {
@@ -43,6 +52,7 @@ struct ReferenceMarkupEditorView: View {
             deleteSelectedMark()
         }
         .task(id: reference.id) {
+            if layerKeys.contains("markup") { layer = "markup" }
             await loadReferenceImage()
         }
     }
@@ -98,6 +108,7 @@ struct ReferenceMarkupEditorView: View {
                         .position(x: imageRect.midX, y: imageRect.midY)
 
                     MarkupOverlay(
+                        masking: masking,
                         marks: marks,
                         activeMark: activeMark,
                         selectedMarkID: selectedTool == .select ? selectedMarkID : nil
@@ -146,6 +157,18 @@ struct ReferenceMarkupEditorView: View {
     private var inspector: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
+                if !layerKeys.isEmpty {
+                    Picker("Output", selection: $layer) {
+                        Text("Marked copy").tag("")
+                        ForEach(layerKeys, id: \.self) { key in
+                            Text(key == "markup" ? "Markup layer" : "Mask").tag(key)
+                        }
+                    }
+                    if masking {
+                        Text("Paint or draw filled shapes over the region to change. The rest is protected.")
+                            .font(.caption)
+                    }
+                }
                 VStack(alignment: .leading, spacing: 9) {
                     ForgeFieldLabel(title: "Tool")
                     ForEach(ImageMarkupTool.allCases) { tool in
@@ -184,6 +207,7 @@ struct ReferenceMarkupEditorView: View {
                     }
                 }
 
+                if !masking {
                 VStack(alignment: .leading, spacing: 10) {
                     ForgeFieldLabel(title: "Mark color", detail: selectedColor.title)
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 9), count: 4), spacing: 9) {
@@ -207,14 +231,16 @@ struct ReferenceMarkupEditorView: View {
                 .disabled(selectedTool == .select)
                 .opacity(selectedTool == .select ? 0.45 : 1)
 
+                }
                 VStack(alignment: .leading, spacing: 9) {
                     ForgeFieldLabel(title: "Stroke width", detail: "\(Int(lineWidth)) pt")
-                    Slider(value: $lineWidth, in: 2...18, step: 1)
+                    Slider(value: $lineWidth, in: 2...80, step: 1)
                         .tint(ForgePalette.ember)
                 }
                 .disabled(selectedTool == .select)
                 .opacity(selectedTool == .select ? 0.45 : 1)
 
+                if !masking {
                 VStack(alignment: .leading, spacing: 7) {
                     Toggle("Automatic numbering", isOn: $automaticallyNumbersMarks)
                         .toggleStyle(.switch)
@@ -229,6 +255,7 @@ struct ReferenceMarkupEditorView: View {
                 .disabled(selectedTool == .select)
                 .opacity(selectedTool == .select ? 0.45 : 1)
 
+                }
                 VStack(alignment: .leading, spacing: 9) {
                     ForgeFieldLabel(title: "Marks", detail: "\(marks.count)")
                     HStack(spacing: 8) {
@@ -290,7 +317,7 @@ struct ReferenceMarkupEditorView: View {
                     .foregroundStyle(ForgePalette.danger)
                     .lineLimit(2)
             } else {
-                Text("Saving creates a PNG copy in your Visual Forge output folder and replaces this reference in the current draft.")
+                Text(layer.isEmpty ? "Replace this reference with a marked PNG copy." : "Attach a separate PNG to image 1. This replaces any previous mask or markup.")
                     .font(.system(size: 10, design: .rounded))
                     .foregroundStyle(ForgePalette.muted)
                     .lineLimit(2)
@@ -308,7 +335,7 @@ struct ReferenceMarkupEditorView: View {
                     } else {
                         Image(systemName: "checkmark.circle.fill")
                     }
-                    Text(isSaving ? "Saving…" : "Use marked copy")
+                    Text(isSaving ? "Saving…" : masking ? "Use mask" : layer.isEmpty ? "Use marked copy" : "Use markup")
                 }
             }
             .buttonStyle(PrimaryForgeButtonStyle())
@@ -372,7 +399,7 @@ struct ReferenceMarkupEditorView: View {
                 points: selectedTool == .freehand ? [start] : [start, current],
                 color: selectedColor,
                 lineWidthRatio: lineWidth / max(1, min(canvasSize.width, canvasSize.height)),
-                number: automaticallyNumbersMarks ? nextMarkNumber : nil
+                number: !masking && automaticallyNumbersMarks ? nextMarkNumber : nil
             )
         }
 
@@ -498,12 +525,14 @@ struct ReferenceMarkupEditorView: View {
 
         Task { @MainActor in
             do {
-                let data = try ImageMarkupRenderer.pngData(image: sourceImage, marks: marks)
-                try await model.replaceReferenceImageWithMarkedCopy(
-                    reference.id,
-                    pngData: data,
-                    sourceName: reference.displayName
-                )
+                let data = try ImageMarkupRenderer.pngData(image: sourceImage, marks: marks, layer: layer)
+                if let saveCharacterEdit {
+                    try await saveCharacterEdit(data, layer)
+                } else {
+                    try await model.replaceReferenceImageWithMarkedCopy(
+                        reference.id, pngData: data, sourceName: reference.displayName, layer: layer
+                    )
+                }
                 isSaving = false
                 dismiss()
             } catch {
@@ -525,6 +554,7 @@ private struct MarkTransformSession {
 }
 
 private struct MarkupOverlay: View {
+    let masking: Bool
     let marks: [ImageMark]
     let activeMark: ImageMark?
     let selectedMarkID: UUID?
@@ -549,6 +579,17 @@ private struct MarkupOverlay: View {
         let lineWidth = max(2, CGFloat(mark.lineWidthRatio) * min(size.width, size.height))
         let color = mark.color.swiftUIColor
         let style = StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+        if masking {
+            let tint = GraphicsContext.Shading.color(.orange.opacity(0.55))
+            if mark.tool != .freehand {
+                context.fill(path, with: tint)
+            } else if mark.points.count == 1, let p = mark.points.first?.point(in: size) {
+                context.fill(Path(ellipseIn: CGRect(x: p.x-lineWidth/2, y: p.y-lineWidth/2, width: lineWidth, height: lineWidth)), with: tint)
+            } else {
+                context.stroke(path, with: tint, style: style)
+            }
+            return
+        }
         let haloStyle = StrokeStyle(lineWidth: lineWidth + max(2, lineWidth * 0.48), lineCap: .round, lineJoin: .round)
         context.stroke(path, with: .color(.black.opacity(0.72)), style: haloStyle)
         context.stroke(path, with: .color(color), style: style)

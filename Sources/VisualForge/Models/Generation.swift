@@ -2,6 +2,8 @@ import Foundation
 
 enum AppSection: String, CaseIterable, Identifiable {
     case create
+    case chat
+    case characters
     case library
     case settings
 
@@ -10,6 +12,8 @@ enum AppSection: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .create: "Forge"
+        case .chat: "Chat"
+        case .characters: "Characters"
         case .library: "Library"
         case .settings: "Connections"
         }
@@ -18,6 +22,8 @@ enum AppSection: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .create: "flame.fill"
+        case .chat: "bubble.left.and.bubble.right.fill"
+        case .characters: "person.crop.rectangle.stack.fill"
         case .library: "square.grid.2x2.fill"
         case .settings: "bolt.horizontal.circle.fill"
         }
@@ -104,6 +110,13 @@ enum GenerationSeed {
 }
 
 struct GenerationDraft: Equatable {
+    var studioOptions = StudioOptions()
+    var layer: EditLayer?
+    var activeLayer: EditLayer? {
+        guard let layer, layer.sourceID == referenceImages.first?.id,
+              selectedPreset?.studio?.layerKeys().contains(layer.key) == true else { return nil }
+        return layer
+    }
     var prompt = ""
     var negativePrompt = ""
     var model = ImageModelPreset.seedreamV5Pro.id
@@ -158,6 +171,12 @@ struct GenerationDraft: Equatable {
         return !referenceImages.isEmpty && routedModelID == editModelID
     }
 
+    var canUseTransparentBackground: Bool {
+        guard let capability = selectedPreset?.capabilities.referenceImages else { return false }
+        return !capability.requiresAlphaReference
+            || (referenceImages.count == 1 && referenceImages[0].canBeTransparentPNGReference)
+    }
+
     var routedAspectRatioOptions: [PresetChoice] {
         guard let preset = selectedPreset else { return [] }
         if isEditing, let editOptions = preset.capabilities.referenceImages?.aspectRatioOptions {
@@ -180,7 +199,34 @@ struct GenerationDraft: Equatable {
         }
     }
 
+    var outputCount: Int {
+        guard let preset = selectedPreset else { return 1 }
+        if preset.capabilities.imageCountOptions.contains(imageCount) {
+            return imageCount
+        }
+        return preset.capabilities.defaultImageCount ?? preset.outputCount
+    }
+
+    mutating func setOutputFormat(_ value: String) {
+        outputFormat = value
+        if value != "png", background == "transparent" {
+            background = "opaque"
+        }
+    }
+
+    mutating func setBackground(_ value: String) {
+        if value == "transparent" {
+            guard canUseTransparentBackground else { return }
+            outputFormat = "png"
+        }
+        background = value
+    }
+
     mutating func selectPreset(_ id: String) {
+        if id != selectedPresetID {
+            studioOptions = StudioOptions()
+            layer = nil
+        }
         guard let preset = ImageModelCatalog.preset(id: id) else {
             selectedPresetID = id
             return
@@ -223,6 +269,11 @@ struct GenerationDraft: Equatable {
         var parameters = try JSONValue.object(from: advancedJSON)
         var protectedKeys: Set<String> = ["model", "prompt", "seed"]
         protectedKeys.formUnion(selectedPreset?.capabilities.managedParameterKeys ?? [])
+        if let studio = selectedPreset?.studio { protectedKeys.formUnion(studio.managed) }
+        if selectedPreset == .seedreamV55 {
+            protectedKeys.formUnion(["images", "image_urls", "thinking", "prompt_optimization_mode",
+                                     "enable_sync_mode", "num_images", "negative_prompt"])
+        }
         parameters = parameters.filter { !protectedKeys.contains($0.key) }
 
         var cleanNegative: String?
@@ -232,7 +283,7 @@ struct GenerationDraft: Equatable {
                 let selectedCount = capabilities.imageCountOptions.contains(imageCount)
                     ? imageCount
                     : defaultImageCount
-                parameters["num_images"] = .number(Double(selectedCount))
+                parameters[preset.studio == nil ? "num_images" : "n"] = .number(Double(selectedCount))
             }
             if let defaultAspectRatio = routedDefaultAspectRatio {
                 let selectedRatio = routedAspectRatioOptions.contains { $0.value == aspectRatio }
@@ -277,7 +328,11 @@ struct GenerationDraft: Equatable {
             if capabilities.supportsBase64Output {
                 parameters["enable_base64_output"] = .bool(enableBase64Output)
             }
-            if let imageCapability = capabilities.referenceImages, !referenceImages.isEmpty {
+            if let studio = preset.studio {
+                parameters.merge(try studioOptions.parameters(studio, edit: isEditing)) { _, new in new }
+            }
+            if let imageCapability = capabilities.referenceImages,
+               imageCapability.supportsTextBackground || !referenceImages.isEmpty {
                 guard referenceImages.count <= imageCapability.maximumCount else {
                     throw ForgeError.tooManyReferenceImages(maximum: imageCapability.maximumCount)
                 }
@@ -287,7 +342,7 @@ struct GenerationDraft: Equatable {
                         : defaultBackground
                     if selectedBackground == "transparent" {
                         guard outputFormat == "png" else { throw ForgeError.transparentBackgroundRequiresPNGOutput }
-                        guard referenceImages.count == 1, referenceImages[0].canBeTransparentPNGReference else {
+                        guard canUseTransparentBackground else {
                             throw ForgeError.transparentBackgroundRequiresSinglePNG
                         }
                     }
@@ -326,6 +381,9 @@ struct GenerationDraft: Equatable {
             parameters["seed"] = .number(Double(value))
         }
 
+        if selectedPreset?.studio == .wan, let value = GenerationSeed.value(from: parameters["seed"]), value > 2147483647 {
+            throw ForgeError.invalidOption("Wan seeds must be between 0 and 2147483647.")
+        }
         return GenerationRequest(
             model: cleanModel,
             prompt: cleanPrompt,
@@ -333,7 +391,7 @@ struct GenerationDraft: Equatable {
             parameters: parameters,
             referenceImages: selectedPreset?.capabilities.referenceImages == nil ? [] : referenceImages,
             referenceImageParameter: selectedPreset?.capabilities.referenceImages?.payloadParameter,
-            seedMode: effectiveSeedMode
+            seedMode: effectiveSeedMode, layer: activeLayer
         )
     }
 }
@@ -346,6 +404,7 @@ struct GenerationRequest: Sendable {
     let referenceImages: [ReferenceImage]
     let referenceImageParameter: String?
     let seedMode: SeedMode
+    var layer: EditLayer? = nil
 
     var preferredOutputFileExtension: String? {
         guard case .string(let value) = parameters["output_format"] else { return nil }
@@ -396,6 +455,13 @@ enum GenerationStatus: String, Codable, Sendable {
 }
 
 struct GenerationRecord: Identifiable, Codable, Equatable, Sendable {
+    var conversationID: UUID?
+    var chatSettings: ChatSettings?
+    var characterID: UUID?
+    var characterFolder: String?
+    var characterName: String?
+    var characterStep: CharacterStep?
+    var spriteSheet: SpriteSheet?
     let id: UUID
     let createdAt: Date
     let provider: String
@@ -405,6 +471,7 @@ struct GenerationRecord: Identifiable, Codable, Equatable, Sendable {
     let parameters: [String: JSONValue]
     let referenceImages: [ReferenceImage]?
     let seedMode: SeedMode?
+    var layer: EditLayer?
     var reportedSeed: Int?
     var outputSeeds: [Int?]?
     var status: GenerationStatus
@@ -423,6 +490,7 @@ struct GenerationRecord: Identifiable, Codable, Equatable, Sendable {
         parameters = request.parameters
         referenceImages = request.referenceImages.isEmpty ? nil : request.referenceImages
         seedMode = request.seedMode
+        layer = request.layer
         status = .queued
         localPaths = []
     }
@@ -447,6 +515,7 @@ struct DownloadedOutput: Sendable {
 }
 
 enum ForgeError: LocalizedError, Equatable {
+    case invalidOption(String)
     case missingPrompt
     case promptTooLong(maximum: Int)
     case missingModel
@@ -476,6 +545,7 @@ enum ForgeError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .missingPrompt: "Write a prompt before starting the forge."
+        case .invalidOption(let message): message
         case .promptTooLong(let maximum): "This model accepts prompts up to \(maximum) characters."
         case .missingModel: "Enter an Atlas Cloud model ID."
         case .missingAPIKey: "Add your Atlas Cloud API key in Connections."
@@ -501,5 +571,60 @@ enum ForgeError: LocalizedError, Equatable {
         case .markupRenderingFailed: "Visual Forge could not render the marked reference image."
         case .keychain(let status): "Keychain error (\(status))."
         }
+    }
+}
+
+// Keep generated prompts, reference files and approval state out of the saved settings.
+struct ModelSettings: Codable, Equatable, Sendable {
+    let studioOptions: StudioOptions
+    let negativePrompt: String
+    let seedMode: SeedMode
+    let seed: String
+    let imageCount: Int
+    let aspectRatio: String
+    let resolution: String
+    let quality: String
+    let size: String
+    let outputFormat: String
+    let thinking: String
+    let promptOptimizationMode: String
+    let enableBase64Output: Bool
+    let background: String
+    let advancedJSON: String
+
+    init(_ draft: GenerationDraft) {
+        studioOptions = draft.studioOptions
+        negativePrompt = draft.negativePrompt
+        seedMode = draft.seedMode
+        seed = draft.seed
+        imageCount = draft.imageCount
+        aspectRatio = draft.aspectRatio
+        resolution = draft.resolution
+        quality = draft.quality
+        size = draft.size
+        outputFormat = draft.outputFormat
+        thinking = draft.thinking
+        promptOptimizationMode = draft.promptOptimizationMode
+        enableBase64Output = draft.enableBase64Output
+        background = draft.background
+        advancedJSON = draft.advancedJSON
+    }
+
+    func apply(to draft: inout GenerationDraft) {
+        draft.studioOptions = studioOptions
+        draft.negativePrompt = negativePrompt
+        draft.seedMode = seedMode
+        draft.seed = seed
+        draft.imageCount = imageCount
+        draft.aspectRatio = aspectRatio
+        draft.resolution = resolution
+        draft.quality = quality
+        draft.size = size
+        draft.outputFormat = outputFormat
+        draft.thinking = thinking
+        draft.promptOptimizationMode = promptOptimizationMode
+        draft.enableBase64Output = enableBase64Output
+        draft.background = background
+        draft.advancedJSON = advancedJSON
     }
 }

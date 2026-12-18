@@ -13,6 +13,11 @@ enum VisualForgeCoreChecks {
         try checkReportedSeeds()
         try await checkSeedPersistence()
         try checkSeedreamPresetRequest()
+        try checkSeedream55()
+        try checkStudio()
+        try checkImageChat()
+        try checkChatSettings()
+        try checkCharacters()
         try checkGrokImaginePresetRequest()
         try checkGrokImagineAutoRouting()
         try checkSeedreamAutoRouting()
@@ -100,6 +105,380 @@ enum VisualForgeCoreChecks {
         try require(request.preferredOutputFileExtension == "png", "preferred output extension")
     }
 
+    private static func checkCharacters() throws {
+        var profile = CharacterProfile()
+        try require(!profile.ready, "blank character")
+        profile.name = "Mira"
+        profile.features = "Copper hair"
+        profile.step = .portrait
+        let portrait = try profile.request(records: [])
+        try require(portrait.referenceImages.isEmpty && portrait.prompt.contains("Mira"), "named portrait")
+        func result(_ request: GenerationRequest, _ step: CharacterStep) -> GenerationRecord {
+            var record = GenerationRecord(request: request, provider: "Atlas")
+            record.characterID = profile.id
+            record.characterStep = step
+            record.localPaths = [#filePath]
+            record.status = .complete
+            return record
+        }
+        var split = profile
+        split.features = "Original description"
+        try require(split.prompt.contains("Original description"), "legacy appearance included before split")
+        split.hair = "Silver braids"
+        split.head = "Green irises"
+        split.body = "Tall athletic frame"
+        split.concept = "Border scout"
+        try require(split.prompt.contains("Silver braids") && split.prompt.contains("Green irises")
+                    && !split.prompt.contains("Tall athletic frame"), "portrait sections")
+        split.step = .figure
+        try require(split.prompt.contains("Tall athletic frame") && !split.prompt.contains("Green irises")
+                    && !split.prompt.contains("Silver braids"), "full body uses portrait for head")
+        split.promptParts = [.body, .hair]
+        let roundTrip = try JSONDecoder().decode(CharacterProfile.self, from: JSONEncoder().encode(split))
+        try require(roundTrip.prompt.contains("Silver braids") && !roundTrip.prompt.contains("Original description")
+                    && !roundTrip.prompt.contains("Border scout") && roundTrip.features == split.features, "saved per-step switches")
+        split.step = .sheet
+        try require(!split.prompt.contains("Silver braids") && split.prompt.contains("Tall athletic frame")
+                    && !split.prompt.contains("Original description"), "turnaround independent defaults")
+        split.step = .figure
+        split.resetParts()
+        try require(split.promptParts == split.defaultParts, "restore prompt sections")
+        var configured = profile
+        configured.activeModel = ImageModelPreset.grokImagineImage2.id
+        var options = configured.generationDraft(records: [])
+        options.aspectRatio = "3:4"
+        options.imageCount = 3
+        options.quality = "low"
+        options.resolution = "2k"
+        options.enableBase64Output = true
+        configured.saveSettings(options)
+        configured = try JSONDecoder().decode(CharacterProfile.self, from: JSONEncoder().encode(configured))
+        let batch = try configured.request(records: [])
+        try require(batch.parameters["num_images"] == .number(3) && batch.parameters["quality"] == .string("low")
+            && batch.parameters["aspect_ratio"] == .string("3:4") && batch.parameters["resolution"] == .string("2k")
+            && batch.parameters["enable_base64_output"] == .bool(true), "character settings saved and submitted")
+        var outputs = result(batch, .portrait)
+        outputs.localPaths = ["/missing", #filePath, "/not-selected"]
+        configured.approve(outputs, output: 1)
+        let followUp = try configured.request(records: [outputs])
+        try require(followUp.referenceImages.first?.value == #filePath && followUp.parameters["num_images"] == .number(1),
+                    "selected batch image drives next step with independent defaults")
+        configured.step = .portrait
+        configured.activeModel = StudioModel.wan.rawValue
+        options = configured.generationDraft(records: [])
+        options.seedMode = .fixed
+        options.seed = "1234"
+        options.studioOptions.values["size"] = .string("1K")
+        options.advancedJSON = #"{"custom_flag":true}"#
+        configured.saveSettings(options)
+        let seeded = try configured.request(records: [])
+        try require(seeded.parameters["seed"] == .number(1234) && seeded.parameters["size"] == .string("1K")
+                    && seeded.parameters["custom_flag"] == .bool(true), "fixed character seed and studio settings")
+        configured.activeModel = ImageModelPreset.grokImagineImage2.id
+        try require(configured.generationDraft(records: []).outputCount == 3, "restore per model settings")
+        configured.resetSettings()
+        try require(configured.generationDraft(records: []).outputCount == 1, "reset settings")
+        var face = result(portrait, .portrait)
+        face.characterID = UUID()
+        profile.approve(face)
+        try require(profile.approved.isEmpty, "reject another character")
+        face.characterID = profile.id
+        profile.approve(face)
+        let body = try profile.request(records: [face])
+        try require(profile.step == .figure && body.referenceImages.count == 1 && body.model.hasSuffix("/edit"), "approved portrait drives figure")
+        let figure = result(body, .figure)
+        profile.approve(figure)
+        profile.directions[.sheet] = "Three matching views"
+        let restored = try JSONDecoder().decode(CharacterProfile.self, from: JSONEncoder().encode(profile))
+        try require(restored == profile, "character profile round trip")
+        let sheet = try restored.request(records: [face, figure])
+        try require(sheet.referenceImages.count == 2 && sheet.prompt.contains("Three matching views"), "turnaround references and instructions")
+        let turnaround = result(sheet, .sheet)
+        profile.approve(turnaround)
+        profile.step = .avatar
+        let avatar = try profile.request(records: [figure])
+        try require(avatar.parameters["size"] == .string("2048*2048") && avatar.referenceImages.count == 1, "square avatar from figure")
+        var locked = profile
+        locked.wardrobe = "Silver tunic"
+        locked.locks = [.face, .body, .hair]
+        let lockedAvatar = try locked.request(records: [face, figure])
+        try require(lockedAvatar.referenceImages.count == 2 && lockedAvatar.prompt.contains("face and identity")
+                    && !lockedAvatar.prompt.contains("Silver tunic"), "face lock adds portrait and allows wardrobe change")
+        locked.locks = [.wardrobe]
+        let outfit = try locked.request(records: [figure])
+        try require(outfit.referenceImages.count == 1 && outfit.prompt.contains("Silver tunic"), "wardrobe lock")
+        locked.step = .sprites
+        try require(!locked.availableTraits.contains(.expression) && !locked.availableTraits.contains(.environment), "sprite constraints")
+        let persisted = try JSONDecoder().decode(CharacterProfile.self, from: JSONEncoder().encode(locked))
+        try require(persisted == locked, "locks survive restart")
+        profile.step = .reference
+        let reference = try profile.request(records: [turnaround])
+        try require(reference.referenceImages.count == 1 && reference.prompt.contains("color palette"), "sheet from turnaround")
+        var dossier = profile
+        dossier.cinematicDossier = true
+        let records = [face, figure, turnaround]
+        let full = try dossier.request(records: records)
+        try require(full.model == "openai/gpt-image-2.6-sunburst/edit" && full.parameters["quality"] == .string("xhigh")
+            && full.parameters["size"] == .string("3840x2160") && full.referenceImages.count == 4
+            && full.referenceImages.last?.displayName == "Dossier-Layout.png"
+            && full.prompt.contains("Reference 4 controls layout only") && !full.prompt.contains("Do not print"),
+            "one-shot dossier layout, labels and settings")
+        let extra = ReferenceImage(localURL: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/VisualForge/Resources/Brand/favicon.png"))
+        dossier.extras = [extra]
+        dossier = try JSONDecoder().decode(CharacterProfile.self, from: JSONEncoder().encode(dossier))
+        let augmented = try dossier.request(records: records)
+        try require(augmented.referenceImages[3] == extra && augmented.prompt.contains("Reference 5 controls layout only"), "extras before layout")
+        dossier.direction = "Dossier only"
+        dossier.cinematicDossier = false
+        try require(dossier.activeModel == profile.activeModel && dossier.direction == profile.direction, "standard sheet preserved")
+        dossier.step = .portrait
+        try require(dossier.extras.isEmpty, "references isolated by step")
+        dossier.extras = [extra]
+        let guided = try dossier.request(records: [])
+        try require(guided.model.hasSuffix("/edit") && guided.referenceImages == [extra], "guided initial portrait")
+        dossier.activeModel = ImageModelPreset.grokImagineImage2.id
+        dossier.extras = Array(repeating: extra, count: 4)
+        try require((try? dossier.request(records: [])) == nil, "model limit prevents silent truncation")
+        dossier.extras = [ReferenceImage(localURL: URL(fileURLWithPath: "/missing.png"))]
+        try require((try? dossier.request(records: [])) == nil, "missing character reference")
+        profile.step = .sprites
+        try require(profile.models.count == 4, "sprite models")
+        var sprites = profile
+        sprites.activeModel = StudioModel.sunburst.rawValue
+        var spriteOptions = sprites.generationDraft(records: [figure])
+        spriteOptions.studioOptions.values["quality"] = .string("high")
+        spriteOptions.studioOptions.values["background"] = .string("opaque")
+        spriteOptions.studioOptions.values["output_format"] = .string("jpeg")
+        sprites.saveSettings(spriteOptions)
+        sprites.sheetSettings = SpriteSheet(count: 12)
+        let grid = try sprites.request(records: [figure])
+        try require(grid.parameters["quality"] == .string("high") && grid.parameters["background"] == .string("transparent")
+            && grid.parameters["size"] == .string("2160x2880") && grid.parameters["output_format"] == .string("png"),
+            "sprite settings preserve transparency and follow layout")
+        for model in profile.models {
+            profile.activeModel = model.id
+            for kind in SpriteSheet.Kind.allCases {
+                for count in SpriteSheet.counts {
+                    profile.sheetSettings = SpriteSheet(kind: kind, count: count, custom: kind == .talking ? "happy" : "")
+                    let request = try profile.request(records: [figure])
+                    try require(request.parameters["background"] == .string("transparent"), "transparent \(model.id)")
+                    try require(model.studio == .nano || request.parameters["output_format"] == .string("png"), "sprite PNG")
+                    let labels = try profile.sheetSettings.validatedNames()
+                    try require(labels.count == profile.sheetSettings.columns * profile.sheetSettings.rows, "grid matches labels")
+                    if kind == .talking { try require(labels == ["happy", "happy_blink", "happy_talk"], "talking variants") }
+                }
+            }
+        }
+        profile.activeModel = ImageModelPreset.grokImagineImage2.id
+        do {
+            _ = try profile.request(records: [figure])
+            throw CheckFailure(label: "reject unsupported sprite model")
+        } catch ForgeError.invalidOption(_) {}
+        var sprite = result(avatar, .sprites)
+        sprite.spriteSheet = SpriteSheet(kind: .poses)
+        try checkSpriteCells(sprite)
+        do {
+            _ = try restored.request(records: [figure])
+            throw CheckFailure(label: "missing portrait should block submission")
+        } catch ForgeError.invalidOption(_) {}
+        profile.step = .portrait
+        profile.approve(result(portrait, .portrait))
+        try require(profile.approved[.figure] == nil, "replacing face clears figure approval")
+    }
+
+    private static func checkImageChat() throws {
+        let chat = ImageChat()
+        let first = try chat.request(message: "A brass lamp")
+        try require(first.model == ImageModelPreset.seedreamV55.id && first.referenceImages.isEmpty, "chat begins on text route")
+        var saved = GenerationRecord(request: first, provider: "Atlas")
+        saved.conversationID = chat.id
+        saved.status = .complete
+        saved.localPaths = ["/tmp/lamp.png"]
+        let data = try JSONEncoder().encode([saved])
+        let decoded = try JSONDecoder().decode([GenerationRecord].self, from: data)
+        var resumed = ImageChat.resume(id: chat.id, records: decoded)
+        try require(resumed.source?.value == saved.primaryPath, "resume on saved output")
+        let next = try resumed.request(message: "Make it blue")
+        try require(next.model == "bytedance/seedream-v5.5/edit" && next.prompt == "Make it blue" && next.referenceImages.count == 1, "follow-up edit")
+        var failed = GenerationRecord(request: next, provider: "Atlas")
+        failed.conversationID = chat.id
+        failed.status = .failed
+        let recovered = ImageChat.resume(id: chat.id, records: [failed, saved])
+        try require(recovered.source == resumed.source, "failed edit preserves previous source")
+        let other = ImageChat.resume(id: UUID(), records: decoded)
+        try require(other.source == nil, "independent chat")
+        for preset in ImageChat.models {
+            resumed.presetID = preset.id
+            let edit = try resumed.request(message: "Polish it")
+            try require(edit.model == preset.capabilities.referenceImages?.editModelID, "chat uses model edit route")
+            try require(edit.referenceImageParameter == preset.capabilities.referenceImages?.payloadParameter, "chat reference key")
+        }
+        resumed.source = nil
+        let fresh = try resumed.request(message: "A new scene")
+        try require(fresh.referenceImages.isEmpty && fresh.model == resumed.presetID, "detach for fresh generation")
+    }
+
+    private static func checkChatSettings() throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".jpg")
+        defer { try? FileManager.default.removeItem(at: path) }
+        let context = CGContext(data: nil, width: 2048, height: 1152, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        func writeImage(orientation: Int) throws {
+            let file = CGImageDestinationCreateWithURL(path as CFURL, "public.jpeg" as CFString, 1, nil)!
+            CGImageDestinationAddImage(file, context.makeImage()!, [kCGImagePropertyOrientation: orientation] as CFDictionary)
+            try require(CGImageDestinationFinalize(file), "chat source fixture")
+        }
+        try writeImage(orientation: 1)
+        var chat = ImageChat(source: ReferenceImage(localURL: path))
+        for model in ImageChat.models {
+            chat.presetID = model.id
+            let parameters = try chat.request(message: "Edit").parameters
+            switch model.studio {
+            case .flare, .sunburst:
+                try require(parameters["size"] == .string("2048x1152"), "GPT matches source canvas")
+            case .wan:
+                try require(parameters["size"] == .string("2K"), "Wan closest tier")
+            case .nano:
+                try require(parameters["resolution"] == .string("2k") && parameters["aspect_ratio"] == .string("auto"), "Nano matches tier")
+            default:
+                if model == .grokImagineImage2 {
+                    try require(parameters["resolution"] == .string("2k") && parameters["aspect_ratio"] == .string("auto"), "Grok matches tier")
+                } else {
+                    try require(parameters["size"] == .string("2048*1152"), "Seedream exact source")
+                }
+            }
+        }
+        chat.presetID = ImageModelPreset.grokImagineImage2.id
+        chat.matchSource = false
+        chat.draft.resolution = "1k"
+        chat.draft.aspectRatio = "3:4"
+        chat.draft.imageCount = 3
+        chat.matchSource = true
+        chat.draft.quality = "low"
+        try require(chat.draft.resolution == "2k", "temporary matching")
+        chat.matchSource = false
+        let request = try chat.request(message: "Edit")
+        try require(request.parameters["aspect_ratio"] == .string("3:4") && request.parameters["resolution"] == .string("1k")
+                    && request.parameters["num_images"] == .number(3) && request.parameters["quality"] == .string("low"), "manual edit settings")
+        var saved = GenerationRecord(request: request, provider: "Atlas")
+        saved.chatSettings = chat.currentSettings
+        saved.conversationID = chat.id
+        saved.status = .complete
+        saved.localPaths = [path.path]
+        let records = try JSONDecoder().decode([GenerationRecord].self, from: JSONEncoder().encode([saved]))
+        let resumed = ImageChat.resume(id: chat.id, records: records)
+        try require(!resumed.matchSource && resumed.draft.aspectRatio == "3:4", "history restores manual settings")
+        chat.source = nil
+        try require(chat.draft.aspectRatio == "1:1" && chat.draft.imageCount == 1, "separate generation settings")
+        try writeImage(orientation: 6)
+        chat.source = ReferenceImage(localURL: path)
+        chat.presetID = StudioModel.sunburst.rawValue
+        let rotated = try chat.request(message: "Edit")
+        try require(rotated.parameters["size"] == .string("1152x2048"), "source orientation")
+        chat.matchSource = false
+        chat.draft.studioOptions.values["size"] = .string("1536x1024")
+        let manual = try chat.request(message: "Edit")
+        try require(manual.parameters["size"] == .string("1536x1024"), "manual GPT dimensions")
+        chat.resetSettings()
+        try require(chat.matchSource && chat.sizeSummary == "1152 × 2048", "reset restores matching")
+    }
+
+    private static func checkStudio() throws {
+        var sunburst = ImageChat(presetID: StudioModel.sunburst.rawValue)
+        let generated = try sunburst.request(message: "A paper lantern")
+        try require(generated.model == "openai/gpt-image-2.6-sunburst/text-to-image", "Sunburst text ID")
+        try require(generated.parameters["size"] == .string("1024x1024") && generated.parameters["quality"] == .string("medium"), "Sunburst defaults")
+        sunburst.source = ReferenceImage(remoteURL: try ReferenceImage.validatedRemoteURL("https://example.com/input.png"))
+        let edited = try sunburst.request(message: "Make the lantern red")
+        try require(edited.model == "openai/gpt-image-2.6-sunburst/edit" && edited.parameters["size"] == .string("auto"), "Sunburst chat edit")
+        try require(ImageModelCatalog.preset(id: edited.model)?.studio == .sunburst, "Sunburst recipe lookup")
+        let sizes = StudioModel.sunburst.fields(edit: false).first { $0.id == "size" }
+        try require(sizes?.choices.contains("1024x1280") == false, "Flare-only size excluded")
+        var draft = GenerationDraft()
+        draft.prompt = "An ink illustration"
+        let ref = ReferenceImage(remoteURL: try ReferenceImage.validatedRemoteURL("https://example.com/input.png"))
+        draft.selectPreset(StudioModel.wan.rawValue)
+        draft.seedMode = .fixed
+        draft.seed = "47"
+        draft.imageCount = 3
+        draft.studioOptions.palette = "#FF0000 40, #00FF00 40, #0000FF 20"
+        let wan = try draft.request()
+        var restored = StudioOptions()
+        restored.restore(wan.parameters)
+        try require(restored.palette == draft.studioOptions.palette, "Wan palette round trip")
+        try require(wan.parameters["seed"] == .number(47) && wan.parameters["n"] == .number(3) && wan.parameters["color_palette"] != nil, "Wan seeded palette")
+        draft.referenceImages = [ref]
+        let edit = try draft.request()
+        try require(edit.model == "alibaba/wan-2.7/image-edit" && edit.parameters["color_palette"] == nil && edit.parameters["thinking_mode"] == .bool(true), "Wan edit route")
+        draft.selectPreset(StudioModel.turbo.rawValue)
+        let turbo = try draft.request(randomSeed: { 89 })
+        try require(turbo.referenceImages.isEmpty && turbo.parameters["size"] == .string("1024*1536") && turbo.parameters["seed"] == .number(89), "Turbo text only")
+        for studio in [StudioModel.nano, .flare, .sunburst] {
+            draft.selectPreset(studio.rawValue)
+            draft.advancedJSON = #"{"mask":"wrong","markup":"wrong","mask_image":"wrong"}"#
+            let text = try draft.request()
+            try require(text.parameters["media_resolution"] == nil && text.parameters["seed"] == nil, "text-only defaults")
+            draft.referenceImages = [ref]
+            for key in studio.layerKeys() {
+                draft.layer = EditLayer(sourceID: ref.id, key: key, file: ref)
+                let request = try draft.request()
+                let payload = try AtlasCloudClient.payload(for: request)
+                try require(payload[key] as? String == ref.value && ["mask","markup","mask_image"].compactMap { payload[$0] }.count == 1, "exclusive layer")
+                try require(payload[studio == .nano ? "reference_images" : "images"] as? [String] == [ref.value], "preserved original")
+                let record = GenerationRecord(request: request, provider: "Atlas")
+                let loaded = try JSONDecoder().decode(GenerationRecord.self, from: JSONEncoder().encode(record))
+                try require(loaded.layer == draft.layer, "layer survives recipe reload")
+            }
+            draft.referenceImages = []
+            let cleared = try draft.request()
+            try require(cleared.layer == nil && cleared.model == studio.rawValue, "no stale mask")
+        }
+        let upscale = UpscaleOptions().request(path: "/tmp/example.png")
+        let payload = try AtlasCloudClient.payload(for: upscale, uploaded: ref.value)
+        try require(payload["image"] as? String == ref.value && payload["prompt"] == nil && payload["face_enhancement"] as? Bool == false && payload["sharpen"] == nil, "Topaz single input and automatic defaults")
+    }
+
+    private static func checkSeedream55() throws {
+        var draft = GenerationDraft()
+        draft.selectPreset(ImageModelPreset.seedreamV55.id)
+        draft.prompt = "An ink illustration"
+        draft.advancedJSON = #"{"images":["wrong"],"reference_images":["wrong"],"thinking":"enabled","enable_sync_mode":true}"#
+        let initial = try draft.request()
+        try require(initial.model == "bytedance/seedream-v5.5/text-to-image", "5.5 generation route")
+        try require(initial.parameters == [
+            "size": .string("2048*2048"), "output_format": .string("png"),
+            "background": .string("auto"), "enable_base64_output": .bool(false)
+        ], "5.5 defaults and isolation from other models")
+        let sizes = ImageModelPreset.seedreamV55.capabilities.sizeOptions
+        try require(Set(sizes.map(\.apiValue)).count == 32, "5.5 canvas count")
+        draft.size = "4368*1872"
+        draft.background = "transparent"
+        let transparent = try draft.request()
+        try require(transparent.parameters["background"] == .string("transparent"), "transparent generation")
+        let ref = ReferenceImage(remoteURL: try ReferenceImage.validatedRemoteURL("https://example.com/ref.jpg"))
+        draft.referenceImages = Array(repeating: ref, count: 10)
+        let edit = try draft.request()
+        let payload = try AtlasCloudClient.payload(for: edit)
+        try require(edit.model == "bytedance/seedream-v5.5/edit" && ImageModelCatalog.preset(id: edit.model) == .seedreamV55, "5.5 edit and recipe lookup")
+        try require((payload["reference_images"] as? [String])?.count == 10 && payload["images"] == nil, "5.5 edit references")
+        try require(edit.parameters == transparent.parameters && payload["size"] as? String == "4368*1872", "transparent multi-JPEG edit keeps size")
+        draft.referenceImages.append(ref)
+        do {
+            _ = try draft.request()
+            throw CheckFailure(label: "5.5 excess references")
+        } catch ForgeError.tooManyReferenceImages(maximum: 10) {}
+        draft.referenceImages = []
+        draft.outputFormat = "jpeg"
+        do {
+            _ = try draft.request()
+            throw CheckFailure(label: "5.5 transparent JPEG")
+        } catch ForgeError.transparentBackgroundRequiresPNGOutput {}
+        draft.background = "opaque"
+        let jpeg = try draft.request()
+        try require(jpeg.model == initial.model && jpeg.preferredOutputFileExtension == "jpg", "5.5 returns to generation")
+    }
+
     private static func checkSeedreamSizeCatalog() throws {
         let sizes = ImageModelPreset.seedreamV5Pro.capabilities.sizeOptions
         try require(sizes.count == 13, "all documented Seedream sizes")
@@ -156,7 +535,7 @@ enum VisualForgeCoreChecks {
         let reused = try draft.request(randomSeed: nextSeed)
         try require(reused.parameters == first.parameters, "reused recipe sends original random seed")
 
-        for preset in ImageModelCatalog.presets {
+        for preset in ImageModelCatalog.presets where !preset.capabilities.supportsSeed {
             draft.selectPreset(preset.id)
             for mode in SeedMode.allCases {
                 draft.seedMode = mode
@@ -231,6 +610,40 @@ enum VisualForgeCoreChecks {
         legacy["parameters"] = [:] as [String: Any]
         let seedless = try JSONDecoder().decode(GenerationRecord.self, from: JSONSerialization.data(withJSONObject: legacy))
         try require(seedless.reusableSeed == nil, "old seedless images never acquire an invented seed")
+    }
+
+    private static func checkSpriteCells(_ record: GenerationRecord) throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: path) }
+        var record = record
+        record.localPaths = [path.path]
+        let ctx = CGContext(data: nil, width: 40, height: 60, bitsPerComponent: 8, bytesPerRow: 160,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        func save() throws {
+            let bytes = NSBitmapImageRep(cgImage: ctx.makeImage()!).representation(using: .png, properties: [:])!
+            try bytes.write(to: path)
+        }
+        for i in 0..<6 {
+            ctx.setFillColor(red: i == 0 ? 1 : 0, green: 0, blue: 0, alpha: 1)
+            ctx.fill(CGRect(x: i%2*20+5, y: 45-i/2*20, width: 10, height: 10))
+        }
+        try save()
+        let cells = try MarinaraAsset.prepare(record)
+        try require(cells.count == 6 && cells.first?.label == "full_idle" && cells.last?.label == "full_victory", "pose names")
+        let first = NSBitmapImageRep(data: cells[0].png)!
+        try require(first.pixelsWide == 20 && first.pixelsHigh == 20 && first.colorAt(x: 10, y: 10)!.redComponent > 0.9, "top left crop")
+        ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 60))
+        try save()
+        do {
+            _ = try MarinaraAsset.prepare(record)
+            throw CheckFailure(label: "reject opaque sprites")
+        } catch ForgeError.invalidOption(_) {}
+        for persona in [true, false] {
+            let client = MarinaraClient(id: "test-123", port: 7860, persona: persona)
+            let req = try client.request(client.character)
+            try require(req.url?.path == (persona ? "/api/characters/personas/test-123" : "/api/characters/test-123"), "owner path")
+            try require(req.value(forHTTPHeaderField: "x-marinara-csrf") == "1", "Marinara header")
+        }
     }
 
     private static func checkGrokImaginePresetRequest() throws {
@@ -649,6 +1062,23 @@ enum VisualForgeCoreChecks {
             throw CheckFailure(label: "marked PNG decoding")
         }
         try require(rendered.width == 80 && rendered.height == 60, "marked PNG dimensions")
+        let large = NSImage(size: NSSize(width: 512, height: 512))
+        large.addRepresentation(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 512, pixelsHigh: 512,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0)!)
+        for key in ["mask", "mask_image", "markup"] {
+            let png = try ImageMarkupRenderer.pngData(image: large, marks: [mark], layer: key)
+            guard let src = CGImageSourceCreateWithData(png as CFData, nil),
+                  let output = CGImageSourceCreateImageAtIndex(src, 0, nil) else { throw CheckFailure(label: "layer PNG") }
+            let pixels = try canonicalPixelData(for: output)
+            let inside = (100 * output.width + 200) * 4
+            let outside = (412 * output.width + 200) * 4
+            switch key {
+            case "mask": try require(pixels[inside+3] == 0 && pixels[outside+3] == 255, "GPT alpha mask orientation")
+            case "mask_image": try require(pixels[inside] == 255 && pixels[outside] == 0 && pixels[outside+3] == 255, "Nano white edit mask")
+            default: try require(pixels[inside+3] == 0 && pixels[(51 * output.width + 200)*4+3] > 0, "transparent annotation overlay")
+            }
+        }
     }
 
     private static func canonicalPixelData(for image: CGImage) throws -> Data {
@@ -697,6 +1127,26 @@ enum VisualForgeCoreChecks {
         )
 
         let markedData = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        var profile = CharacterProfile()
+        profile.name = "  Zoë Vale  "
+        var character = expected
+        character.characterID = profile.id
+        character.characterName = profile.title
+        character.characterFolder = profile.folderName(in: [])
+        let output = DownloadedOutput(data: markedData, fileExtension: "png")
+        let path = try await store.saveOutput(output, record: character, index: 0, folderPath: folder.path)
+        character.localPaths = [path]
+        try await store.saveMetadata(for: character)
+        let url = URL(fileURLWithPath: path)
+        try require(url.deletingLastPathComponent().path == folder.appendingPathComponent("Characters/Zoë Vale").path, "named character directory")
+        try require(FileManager.default.fileExists(atPath: url.deletingPathExtension().appendingPathExtension("json").path), "adjacent character recipe")
+        let regular = try await store.saveOutput(output, record: expected, index: 0, folderPath: folder.path)
+        try require(URL(fileURLWithPath: regular).deletingLastPathComponent().path == folder.path, "regular output unchanged")
+        var other = profile
+        other.id = UUID()
+        try require(other.folderName(in: [character]) == "Zoë Vale (2)", "separate same-name profiles")
+        profile.name = "../New/Name"
+        try require(profile.folderName(in: [character]) == "-New-Name", "safe renamed folder")
         let markedURL = try await store.saveMarkedReference(
             pngData: markedData,
             sourceName: "Source photo.jpg",
